@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { createBureau } from "./bureau.js"
 import { RoomError } from "./rooms.js"
+import { BodyTooLarge, readJson } from "./request-json.js"
 
 export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
   return async (req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }) => {
@@ -26,19 +27,13 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
       if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return send(405, { code: "invalid_input" }) }
       if (req.headers["x-bureau-request"] !== "1" || req.headers["sec-fetch-site"] === "cross-site") return send(403, { code: "forbidden" })
       if (req.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return send(415, { code: "invalid_input" })
-      const chunks: Buffer[] = []
-      let size = 0
-      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-        size += chunk.length
-        // JSON escaping can expand each input character to six bytes.
-        if (size > 200_000) { req.resume(); return send(413, { code: "invalid_input" }) }
-        chunks.push(chunk)
-      }
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      // JSON escaping can expand each input character to six bytes.
+      const body = await readJson(req, 200_000) as { action?: unknown; roomId?: unknown; title?: unknown; content?: unknown; mentions?: unknown } | null
       if (body?.action === "send") return send(201, await rooms.queueUserMessage(body.roomId, { content: body.content, mentions: body.mentions }))
       if (body?.action !== "rename") return send(400, { code: "invalid_input" })
       return send(200, await rooms.rename(body.roomId, body.title))
     } catch (error) {
+      if (error instanceof BodyTooLarge) return send(413, { code: "invalid_input" })
       if (error instanceof SyntaxError) return send(400, { code: "invalid_input" })
       if (error instanceof RoomError) return send(error.code === "unknown_room" ? 404 : 422, { code: error.code })
       console.error("Bureau room request failed", error)

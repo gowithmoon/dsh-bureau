@@ -6,6 +6,7 @@ import { coordinatorLabels } from "./coordinator.js"
 import { defaultLabels } from "../shared/coordinator.js"
 import { createDirect, DirectError, removeDirectBinding } from "./direct.js"
 import { memberHistory } from "./member-history.js"
+import { BodyTooLarge, readJson } from "./request-json.js"
 import { attachMemberAccess, type MemberAgent } from "./member-access.js"
 import { createMcpOwnership } from "./mcp-ownership.js"
 
@@ -105,18 +106,12 @@ export function installDirect(host: Pick<DirectContext, "inject">, storage: () =
           if (req.headers["x-bureau-request"] !== "1" || req.headers["sec-fetch-site"] === "cross-site" ||
             req.headers["content-type"]?.split(";", 1)[0] !== "application/json") return send(403, { code: "forbidden" })
           try {
-            const chunks: Buffer[] = []
-            let bytes = 0
-            for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-              bytes += chunk.length
-              if (bytes > 4096) { req.resume(); return send(413, { code: "invalid_input" }) }
-              chunks.push(chunk)
-            }
-            const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+            const body = await readJson(req, 4096) as { employeeId?: unknown; workspaceId?: unknown } | null
             if (!body || typeof body.employeeId !== "string" || (body.workspaceId !== undefined && typeof body.workspaceId !== "string"))
               return send(400, { code: "invalid_input" })
             send(200, await direct.open(body.employeeId, body.workspaceId))
           } catch (error) {
+            if (error instanceof BodyTooLarge) return send(413, { code: "invalid_input" })
             if (error instanceof SyntaxError) return send(400, { code: "invalid_input" })
             if (error instanceof DirectError) return send(error.code === "unknown_employee" ? 404 : 422, { code: error.code })
             console.error("Bureau direct session operation failed", error)

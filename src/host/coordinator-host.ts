@@ -4,6 +4,7 @@ import { coordinatorPath, type CoordinatorSnapshot, type Labels } from "../share
 import type { createBureau } from "./bureau.js"
 import { installRoomTools } from "./room-tools.js"
 import type { MemberAgent } from "./member-access.js"
+import { BodyTooLarge, readJson } from "./request-json.js"
 import { CoordinatorError, coordinatorBindings, coordinatorLabels, createCoordinator } from "./coordinator.js"
 
 interface Agent {
@@ -134,7 +135,7 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
             }
             return reply(400, { code: "invalid_request" })
           } catch (error) {
-            if (error instanceof SyntaxError) return reply(400, { code: "invalid_request" })
+            if (error instanceof SyntaxError || error instanceof BodyTooLarge) return reply(400, { code: "invalid_request" })
             if (error instanceof CoordinatorError) return reply(error.code === "session_not_found" ? 404 : 422, { code: error.code })
             console.error("Bureau coordinator operation failed", error)
             return reply(500, { code: action === "open" ? "open_failed" : "operation_failed" })
@@ -146,15 +147,7 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
 }
 
 async function requestBody(req: IncomingMessage) {
-  const chunks: Buffer[] = []
-  let bytes = 0
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    const buffer: Buffer = chunk
-    bytes += buffer.length
-    if (bytes > 8192) { req.resume(); throw new SyntaxError("Request too large") }
-    chunks.push(buffer)
-  }
-  const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+  const value = await readJson(req, 8192)
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new SyntaxError("Expected object")
   return value as Record<string, unknown>
 }
