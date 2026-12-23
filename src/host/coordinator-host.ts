@@ -3,11 +3,13 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { coordinatorPath, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
 import type { createBureau } from "./bureau.js"
 import { installRoomTools } from "./room-tools.js"
+import type { MemberAgent } from "./member-access.js"
 import { CoordinatorError, coordinatorBindings, coordinatorLabels, createCoordinator } from "./coordinator.js"
 
 interface Agent {
   id: string
   ctx: {
+    on: MemberAgent["ctx"]["on"]
     systemPrompt: { section(options: { name: string; order: number; text: () => string; interpolate: boolean }): () => void }
     tools: { register(options: object): () => void }
   }
@@ -83,11 +85,15 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
       const undoPrompt = agent.ctx.systemPrompt.section({
         name: "bureau_coordinator", order: 500, text: () => prompt, interpolate: false,
       })
+      const undoRefresh = agent.ctx.on("system-prompt/assemble", async (_input, _context, next) => {
+        const [presentation, text] = await Promise.all([next(), facade.persona()])
+        return { ...presentation, sections: presentation.sections.map(section => section.name === "bureau_coordinator" ? { ...section, text } : section) }
+      })
       let undoTool: () => void
       try {
         undoTool = installRoomTools(agent, bureau)
-      } catch (error) { undoPrompt(); throw error }
-      register.set(agent, () => { undoTool(); undoPrompt() })
+      } catch (error) { undoRefresh(); undoPrompt(); throw error }
+      register.set(agent, () => { undoTool(); undoRefresh(); undoPrompt() })
     }
     // Serial lifecycle covers creation, native sidebar resume and host auto-resume.
     ctx.on("agent/created", async ({ agent }) => { await install(agent); return undefined })

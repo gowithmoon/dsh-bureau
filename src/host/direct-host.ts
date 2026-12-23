@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { directPath, type DirectWorkspace } from "../shared/direct.js"
 import type { BureauStorage } from "./bureau-storage.js"
-import { decodeEmployee } from "./directory-validation.js"
+import { decodeDepartment, decodeEmployee } from "./directory-validation.js"
+import { coordinatorLabels } from "./coordinator.js"
+import { defaultLabels } from "../shared/coordinator.js"
 import { createDirect, DirectError, removeDirectBinding } from "./direct.js"
 import { memberHistory } from "./member-history.js"
 import { attachMemberAccess, type MemberAgent } from "./member-access.js"
@@ -30,9 +32,10 @@ export function createMemberAttachment(host: Pick<DirectContext, "get" | "effect
   const detach = (agent: MemberAgent) => attached.get(agent)?.release()
   return { detach, refresh() {
     for (const entry of attached.values()) try { entry.refresh() } catch { /* Visibility only. */ }
-  }, async attach(agent: MemberAgent, employeeId?: string) {
+  }, async attach(agent: MemberAgent, employeeId?: string, task?: () => Promise<{ title: string; workspacePath: string } | undefined>) {
     const store = await storage()
     const employees = store.table("employees", decodeEmployee)
+    const departments = store.table("departments", decodeDepartment)
     const former = memberHistory(store)
     if (!live) throw new DirectError("open_failed")
     const existing = attached.get(agent)
@@ -43,6 +46,14 @@ export function createMemberAttachment(host: Pick<DirectContext, "get" | "effect
         if (employeeId === undefined || former.get(agent.id)) return
         const record = employees.get(employeeId)
         return record?.id === employeeId ? record : undefined
+      },
+      async description(employee) {
+        const [overrides, room] = await Promise.all([coordinatorLabels(storage).read(), task?.()])
+        const labels = { ...defaultLabels.zh, ...overrides }
+        const names = employee.departmentIds.flatMap(id => { const name = departments.get(id)?.name; return name ? [name] : [] })
+        const identity = `You are ${labels.employee} ${JSON.stringify(employee.name)}${employee.title ? ` (${JSON.stringify(employee.title)})` : ""}. ${labels.department}: ${JSON.stringify(names)}.`
+        return room ? `${identity} Work in ${labels.room} ${JSON.stringify(room.title)}, workspace ${JSON.stringify(room.workspacePath)}. Read work with bureau_read_room and send a ${labels.report} with bureau_send_message (kind: report); your final text does not post to the room.`
+          : task ? identity : `${identity} This is a ${labels.direct}. Reply directly to the user; task room work stays in its task session.`
       },
       async skills() {
         const skills = host.get("skills") as { list(): Promise<{ name: string }[]> } | undefined

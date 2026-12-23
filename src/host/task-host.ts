@@ -71,13 +71,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         }
         if (!binding || agent.session.header.id !== binding.sessionId || agent.session.header.cwd !== binding.workspacePath ||
           !live || unavailable.has(agent)) return false
-        const disposeMember = await bureau.attachMember(agent, binding.employeeId)
+        const disposeMember = await bureau.attachMember(agent, binding.employeeId, async () => (await rooms.details(binding.roomId)).room)
         if (!live || unavailable.has(agent)) { disposeMember(); return false }
         const disposers: (() => void)[] = []
         try {
           disposers.push(installRoomTools(agent, bureau, "employee"))
           disposers.push(agent.ctx.systemPrompt.section({ name: "bureau_task", order: 510, interpolate: false,
-            text: () => `Your task room id is ${binding.roomId}. Read it with bureau_read_room, and use bureau_send_message with kind "report" to report the result.` }))
+            text: () => `Your task room id is ${binding.roomId}.` }))
         } catch (error) { for (const dispose of disposers.reverse()) dispose(); disposeMember(); throw error }
         attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
         return true

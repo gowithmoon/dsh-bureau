@@ -33,6 +33,7 @@ export interface MemberAgent {
 }
 export interface MemberAccess {
   employee(): Employee | undefined
+  description?(employee: Employee): Promise<string>
   skills(): Promise<readonly string[]>
   mcp(definition?: ToolDefinition): { configured: readonly string[]; owners: readonly string[] }
 }
@@ -65,20 +66,21 @@ export function attachMemberAccess(agent: MemberAgent, access: MemberAccess) {
       return denial && { reason: denial.reason, info: { code: denial.code, name: "BureauAccessDenied" } }
     }))
     undo.push(ctx.tools.restrict({ deny: [askUser] }))
-    const text = () => {
+    const text = async () => {
       const employee = read()
       if (!employee || employee.disabled) return "This Bureau member is unavailable."
       const skills = employee.skills.filter(skill => recommendations.includes(skill))
-      return [`You are ${employee.name}${employee.title ? ` (${employee.title})` : ""}, a Bureau member.`, employee.persona,
+      return [await access.description?.(employee) ?? `You are ${employee.name}${employee.title ? ` (${employee.title})` : ""}, a Bureau member.`, employee.persona,
         `Recommended skills (guidance only; the global DSH skill catalog remains available): ${skills.length ? skills.join(", ") : "none"}.`,
         "Use a text message rather than a question card."].filter(Boolean).join("\n")
     }
-    undo.push(ctx.systemPrompt.section({ name: "bureau_member", order: 500, interpolate: false, text }))
+    undo.push(ctx.systemPrompt.section({ name: "bureau_member", order: 500, interpolate: false, text: () => "This is a Bureau member session. Use a text message rather than a question card." }))
     undo.push(ctx.on("system-prompt/assemble", async (_input, _context, next) => {
       const [presentation, skills] = await Promise.all([next(), access.skills().catch(() => [])])
       recommendations = skills
       try { refreshVisibility() } catch { /* Auxiliary visibility must not affect the turn or the guard. */ }
-      return { ...presentation, sections: presentation.sections.map(section => section.name === "bureau_member" ? { ...section, text: text() } : section) }
+      const rendered = await text()
+      return { ...presentation, sections: presentation.sections.map(section => section.name === "bureau_member" ? { ...section, text: rendered } : section) }
     }))
   } catch (error) { dispose(); throw error }
   try { refreshVisibility() } catch { /* The guard still runs. */ }

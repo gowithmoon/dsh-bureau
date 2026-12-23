@@ -21,7 +21,8 @@ afterEach(() => { for (const undo of cleanup.splice(0).reverse()) undo() })
 function nativeAgent(id: string, cwd: string) {
   const tools = new Map<string, Tool>()
   const guards = new Set<Guard>()
-  const sections = new Set<string>()
+  const sections = new Map<string, () => string>()
+  const hooks = new Set<Parameters<Agent["ctx"]["on"]>[1]>()
   const events: Awaited<ReturnType<Agent["session"]["readEvents"]>>[number][] = []
   const agent: Agent & { status: "idle" | "running" } = { id, status: "idle", session: { header: { id, cwd }, async readEvents() { return events } },
     followup: vi.fn(message => { events.push({ type: "agent/inbox/spliced", data: { inserted: [message] } }) }), ctx: {
@@ -30,10 +31,14 @@ function nativeAgent(id: string, cwd: string) {
       getAll: () => [], restrict: () => () => {},
       guard(check) { guards.add(check); return () => { guards.delete(check) } },
     },
-    on: () => () => {},
-    systemPrompt: { section({ name }) { sections.add(name); return () => { sections.delete(name) } } },
+    on: (_event, hook) => { hooks.add(hook); return () => { hooks.delete(hook) } },
+    systemPrompt: { section({ name, text }) { sections.set(name, text); return () => { sections.delete(name) } } },
   } }
-  return { agent, tools, sections, check(name: string) {
+  return { agent, tools, sections, async prompt() {
+    const input = { sections: [...sections].map(([name, text]) => ({ name, text: text() })) }
+    const next = [...hooks].reduceRight<() => Promise<typeof input>>((next, hook) => () => hook(input, {}, next), async () => input)
+    return (await next()).sections.map(s => s.text).join("\n")
+  }, check(name: string) {
     return [...guards].map(guard => guard({ name, arguments: {}, agent })).find(Boolean)?.info.code
   } }
 }
@@ -175,6 +180,20 @@ it("restores task tools with the same member restrictions and routes a report ba
   expect(reopened.check("ask_user_question")).toBe("UNKNOWN_TOOL")
   expect(reopened.check("mcp__unassigned__tool")).toBe("unknown_caller")
   expect(create).toHaveBeenCalledTimes(1)
+})
+
+it("refreshes task identity, role labels, departments and room title on the same session’s next prompt", async () => {
+  const { bureau, rooms, room, employeeId, agents, create } = await fixture()
+  await rooms.postUserMessage(room.id, { content: "Start", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!
+  expect(await task.prompt()).toContain("Release")
+  const directory = await bureau.directory()
+  await directory.execute({ action: "department.update", id: "product", input: { name: "Planning" } })
+  await directory.setEmployees([{ id: employeeId, name: "Lin II", title: "Lead", departmentIds: ["product"] }])
+  await rooms.rename(room.id, "Next Release")
+  await coordinatorLabels(bureau.storage).update(() => ({ employee: "Teammate", room: "Hub", report: "Brief" }))
+  const prompt = await task.prompt()
+  for (const term of ["Lin II", "Lead", "Teammate", "Planning", "Hub", "Next Release", "Brief", "/one"]) expect(prompt).toContain(term)
 })
 
 it("returns a warning for a missing owner or failed followup without losing either message", async () => {
