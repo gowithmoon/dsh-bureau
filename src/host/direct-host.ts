@@ -11,6 +11,11 @@ import { attachMemberAccess, type MemberAgent } from "./member-access.js"
 import { createMcpOwnership } from "./mcp-ownership.js"
 
 interface Peer { principal: { kind: string } }
+const identityPrompt = "You are {employee} {name}{title}. {department}: {departments}."
+const directPrompt = "This is a {direct}. Reply directly to the user; task room work stays in its task session."
+const taskPrompt = "Work in {room} {roomTitle}, workspace {workspace}. Read work with bureau_read_room and send a {report} with bureau_send_message (kind: report); your final text does not post to the room."
+const renderPrompt = (template: string, values: Record<string, string>) =>
+  template.replace(/{([a-zA-Z]+)}/g, (match, key: string) => Object.hasOwn(values, key) ? values[key]! : match)
 interface DirectContext {
   inject(names: string[], apply: (ctx: DirectContext) => void): unknown
   effect(fn: () => () => void, label: string): unknown
@@ -52,9 +57,10 @@ export function createMemberAttachment(host: Pick<DirectContext, "get" | "effect
         const [overrides, room] = await Promise.all([coordinatorLabels(storage).read(), task?.()])
         const labels = { ...defaultLabels.zh, ...overrides }
         const names = employee.departmentIds.flatMap(id => { const name = departments.get(id)?.name; return name ? [name] : [] })
-        const identity = `You are ${labels.employee} ${JSON.stringify(employee.name)}${employee.title ? ` (${JSON.stringify(employee.title)})` : ""}. ${labels.department}: ${JSON.stringify(names)}.`
-        return room ? `${identity} Work in ${labels.room} ${JSON.stringify(room.title)}, workspace ${JSON.stringify(room.workspacePath)}. Read work with bureau_read_room and send a ${labels.report} with bureau_send_message (kind: report); your final text does not post to the room.`
-          : task ? identity : `${identity} This is a ${labels.direct}. Reply directly to the user; task room work stays in its task session.`
+        const identity = renderPrompt(identityPrompt, { ...labels, name: JSON.stringify(employee.name),
+          title: employee.title ? ` (${JSON.stringify(employee.title)})` : "", departments: JSON.stringify(names) })
+        if (room) return `${identity} ${renderPrompt(taskPrompt, { ...labels, roomTitle: JSON.stringify(room.title), workspace: JSON.stringify(room.workspacePath) })}`
+        return task ? identity : `${identity} ${renderPrompt(directPrompt, labels)}`
       },
       async skills() {
         const skills = host.get("skills") as { list(): Promise<{ name: string }[]> } | undefined
