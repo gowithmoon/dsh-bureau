@@ -1,6 +1,6 @@
 import * as React from "react"
 import type { Labels } from "../shared/coordinator.js"
-import { roomsPath, type MessagePage, type ProgressCard, type Room, type RoomMessage } from "../shared/rooms.js"
+import { roomsPath, type MessagePage, type ProgressCard, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 
 const h = React.createElement
@@ -14,6 +14,7 @@ export const roomActivityStyles = `
   .bureau-message-list {list-style:none;padding:0}
   .bureau-message-list time {margin-inline-start:.6em;font-size:.875em}
   .bureau-compose textarea {display:block;width:100%;box-sizing:border-box;margin-block:6px;resize:vertical}
+  .bureau-mentions {display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin-block:.4rem}
 `
 
 export function RoomProgress({ label, t, progress }: { label: string; t: Translate; progress: ProgressCard | null }) {
@@ -35,12 +36,33 @@ async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq:
 }
 
 interface History { messages: RoomMessage[]; older: boolean }
-export function RoomMessages({ room, labels, t, language, activity }: { room: Room; labels: Labels; t: Translate; language: string; activity: number }) {
+interface Mention { id: string; start: number; end: number }
+interface Draft { text: string; mentions: Mention[] }
+function editDraft(previous: Draft, text: string): Draft {
+  if (text === previous.text) return previous
+  let start = 0, oldEnd = previous.text.length, end = text.length
+  while (start < oldEnd && start < end && previous.text[start] === text[start]) start++
+  while (start < oldEnd && start < end && previous.text[oldEnd - 1] === text[end - 1]) { oldEnd--; end-- }
+  const offset = end - oldEnd
+  return { text, mentions: previous.mentions.flatMap(mention => mention.end <= start ? [mention]
+    : mention.start >= oldEnd ? [{ ...mention, start: mention.start + offset, end: mention.end + offset }] : []) }
+}
+export function RoomMessages({ detail, labels, t, language, activity }: { detail: RoomDetails; labels: Labels; t: Translate; language: string; activity: number }) {
+  const { room, participants, wakeWarnings } = detail
   const [history, setHistory] = React.useState<History>()
   const current = React.useRef<History | undefined>(undefined)
   const [olderLoading, setOlderLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(false)
-  const [draft, setDraft] = React.useState("")
+  const [draft, setDraft] = React.useState<Draft>({ text: "", mentions: [] })
+  const [caret, setCaret] = React.useState<number>()
+  const input = React.useRef<HTMLTextAreaElement>(null)
+  const nextCaret = React.useRef<number | undefined>(undefined)
+  React.useLayoutEffect(() => {
+    if (nextCaret.current === undefined) return
+    input.current?.focus()
+    input.current?.setSelectionRange(nextCaret.current, nextCaret.current)
+    nextCaret.current = undefined
+  }, [draft])
   const [sending, setSending] = React.useState(false)
   const [sendFailed, setSendFailed] = React.useState(false)
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
@@ -91,21 +113,36 @@ export function RoomMessages({ room, labels, t, language, activity }: { room: Ro
 
   async function send(event: React.FormEvent) {
     event.preventDefault()
-    if (pendingSend.current || !draft.trim()) return
+    if (pendingSend.current || !draft.text.trim()) return
     const controller = new AbortController()
     pendingSend.current = controller; setSending(true); setSendFailed(false)
     try {
       const response = await fetch(new URL(roomsPath, document.baseURI), {
         method: "POST", credentials: "same-origin", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
         headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" },
-        body: JSON.stringify({ action: "send", roomId: room.id, content: draft }),
+        body: JSON.stringify({ action: "send", roomId: room.id, content: draft.text,
+          mentions: [...new Set(draft.mentions.map(mention => mention.id))] }),
       })
       if (!response.ok) throw new Error("Send failed")
-      if (!controller.signal.aborted) { setDraft(""); refresh() }
+      if (!controller.signal.aborted) { setDraft({ text: "", mentions: [] }); setCaret(undefined); refresh() }
     } catch { if (!controller.signal.aborted) setSendFailed(true) }
     finally { pendingSend.current = undefined; if (!controller.signal.aborted) setSending(false) }
   }
 
+  const targets = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
+  const before = caret === undefined ? undefined : draft.text.slice(0, caret).match(/(?:^|s)@([^s@]*)$/u)
+  const mentionStart = before && caret !== undefined ? caret - before[1]!.length - 1 : undefined
+  const options = before && mentionStart !== undefined && !draft.mentions.some(item => item.start <= mentionStart && mentionStart < item.end)
+    ? targets.filter(item => item.name.toLocaleLowerCase(language).includes(before[1]!.toLocaleLowerCase(language))) : []
+  function insertMention(id: string, name: string) {
+    if (caret === undefined || mentionStart === undefined) return
+    const value = `@${name}`
+    const updated = editDraft(draft, draft.text.slice(0, mentionStart) + value + " " + draft.text.slice(caret))
+    if (updated.text.length > 32_000) return
+    setDraft({ text: updated.text, mentions: [...updated.mentions, { id, start: mentionStart, end: mentionStart + value.length }] })
+    nextCaret.current = mentionStart + value.length + 1
+    setCaret(undefined)
+  }
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
   const author = (message: RoomMessage) => message.senderName ?? (message.senderKind === "coordinator" ? labels.coordinator
     : message.senderKind === "employee" ? labels.employee : t(`message_${message.senderKind}`))
@@ -118,9 +155,23 @@ export function RoomMessages({ room, labels, t, language, activity }: { room: Ro
       message.kind === "report" && ` · ${labels.report}`,
       h("time", { dateTime: new Date(message.createdAt).toISOString() }, date.format(message.createdAt)),
       h("p", { className: "bureau-message-text" }, message.content)))) : h("p", null, t("messagesEmpty"))),
+    wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, t(`message_${code}`, {
+      target: targets.find(item => item.id === target)?.name ?? target,
+    }))),
     !room.archived && h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
-      h("label", null, t("messageDraft"), h("textarea", { rows: 3, maxLength: 32_000, value: draft, disabled: sending,
-        onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(event.target.value) })),
-      h("button", { type: "submit", disabled: sending || !draft.trim() }, t("messageSend")),
-      sendFailed && h("p", { role: "alert" }, t("failed"))))
+      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending,
+        onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+          setDraft(editDraft(draft, event.target.value)); setCaret(event.target.selectionStart)
+        },
+        onSelect: (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
+          const { selectionStart, selectionEnd } = event.currentTarget
+          setCaret(selectionStart === selectionEnd ? selectionStart : undefined)
+        },
+        onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => { if (event.key === "Escape") setCaret(undefined) },
+      })),
+      !!options.length && h("ul", { className: "bureau-mentions", "aria-label": t("messageMention") }, options.map(item => h("li", { key: item.id },
+        h("button", { type: "button", disabled: sending, onClick: () => insertMention(item.id, item.name) },
+          `@${item.name}`, [item.title, ...item.departments].filter(Boolean).map(value => ` · ${value}`).join(""))))),
+      h("button", { type: "submit", disabled: sending || !draft.text.trim() }, t("messageSend")),
+      sendFailed && h("p", { role: "alert" }, t("messageSendFailed"))))
 }

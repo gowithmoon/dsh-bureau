@@ -63,6 +63,10 @@
     "message_system": "System",
     "messageDeleted": "deleted",
     "messageDraft": "Message",
-    "messageSend": "Send"
+    "messageSend": "Send",
+    "messageMention": "Mention someone",
+    "messageSendFailed": "Could not confirm that the message was saved. Check the message history before trying again.",
+    "message_session_unavailable": "A saved message could not wake {target}: their session is unavailable.",
+    "message_wake_failed": "A saved message could not wake {target}: delivery failed."
   }
 }

@@ -63,6 +63,10 @@
     "message_system": "系统",
     "messageDeleted": "已删除",
     "messageDraft": "消息内容",
-    "messageSend": "发送"
+    "messageSend": "发送",
+    "messageMention": "提及参与者",
+    "messageSendFailed": "未能确认消息已保存。请先查看消息历史，再决定是否重试。",
+    "message_session_unavailable": "消息已保存，但未能唤醒{target}：会话不可用。",
+    "message_wake_failed": "消息已保存，但未能唤醒{target}：投递失败。"
   }
 }

@@ -123,5 +123,5 @@ function RoomInfo({ id, snapshot, labels, t, open, refresh, activity, language }
     h("h4", null, t("roomParticipants")), participants.length
       ? h("ul", null, participants.map(item => h("li", { key: item.id }, [item.name, item.title, ...item.departments].filter(Boolean).join(" · "))))
       : h("p", null, t("roomNoParticipants")),
-    h(RoomMessages, { room, labels, t, language, activity }))
+    h(RoomMessages, { detail, labels, t, language, activity }))
 }
