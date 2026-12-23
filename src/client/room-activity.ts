@@ -44,8 +44,14 @@ function editDraft(previous: Draft, text: string): Draft {
   while (start < oldEnd && start < end && previous.text[start] === text[start]) start++
   while (start < oldEnd && start < end && previous.text[oldEnd - 1] === text[end - 1]) { oldEnd--; end-- }
   const offset = end - oldEnd
-  return { text, mentions: previous.mentions.flatMap(mention => mention.end <= start ? [mention]
-    : mention.start >= oldEnd ? [{ ...mention, start: mention.start + offset, end: mention.end + offset }] : []) }
+  return { text, mentions: previous.mentions.flatMap(mention => {
+    const next = mention.end <= start ? mention
+      : mention.start >= oldEnd ? { ...mention, start: mention.start + offset, end: mention.end + offset } : undefined
+    // Editing at either edge must not turn a selected name into a different token.
+    if (!next || (next.start > 0 && !/\s/u.test(text[next.start - 1]!)) ||
+      (next.end < text.length && !/\s/u.test(text[next.end]!))) return []
+    return [next]
+  }) }
 }
 export function RoomMessages({ detail, labels, t, language, activity }: { detail: RoomDetails; labels: Labels; t: Translate; language: string; activity: number }) {
   const { room, participants, wakeWarnings } = detail
