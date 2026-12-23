@@ -16,10 +16,8 @@ function checkEnvelope(raw: unknown) {
 }
 // Keep the backend stamp fixed: the per-record JSON backend silently skips other stamps.
 // Evolve Bureau formats inside the values so upgrades/downgrades reject or migrate explicitly.
-const valueSchema = { safeParse(value: unknown) {
-  try { checkEnvelope(value); return { success: true as const, data: value } }
-  catch (error) { return { success: false as const, error } }
-} }
+// The installed DomainFacility decodes stored table values via schema.parse.
+const valueSchema = { parse: checkEnvelope }
 const spec = { name: "bureau", version: 1, layout: "per-record", tables: {
   employees: { valueSchema }, departments: { valueSchema }, state: { valueSchema },
 } } as const
