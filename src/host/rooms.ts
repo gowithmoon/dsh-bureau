@@ -37,6 +37,11 @@ function integer(value: unknown, fallback: number, min: number, max: number) {
   return value
 }
 interface MessageInput { content?: unknown; mentions?: unknown; kind?: unknown }
+export type RoomWake = {
+  room: Room; target: string; reason: "mention" | "report" | "user"
+  author: Pick<RoomMessage, "senderKind" | "senderName">
+}
+export type WakeWarning = "wake_failed" | "session_unavailable"
 interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
 interface RoomSession { roomId: string; employeeId: string; sessionId: string }
 function decodeSession(value: unknown): RoomSession {
@@ -83,6 +88,7 @@ interface Dependencies {
   isCoordinator(id: string): Promise<boolean>
   workspaces(): Promise<readonly Workspace[]>
   onChange?(id: string): void
+  wake?(request: RoomWake): Promise<WakeWarning | undefined>
 }
 
 export function createRooms(deps: Dependencies) {
@@ -166,7 +172,30 @@ export function createRooms(deps: Dependencies) {
     if (mentions.some(id => id !== "coordinator" && !room.participantIds.includes(id))) throw new RoomError("invalid_input")
     const saved = deps.messages.append(room.id, { content, mentions, kind, ...author })
     deps.onChange?.(room.id)
-    return { ...saved, notified: [] }
+    const targets = new Map<string, RoomWake["reason"]>(mentions.map(id => [id, "mention"]))
+    if (kind === "report") targets.set("coordinator", "report")
+    if (author.senderKind === "user" && !mentions.length) targets.set("coordinator", "user")
+    targets.delete(author.senderKind === "coordinator" ? "coordinator" : author.senderEmployeeId ?? "")
+    return { saved, requests: [...targets].flatMap(([target, reason]): RoomWake[] => {
+      if (target !== "coordinator" && employees.get(target)?.disabled !== false) return []
+      return [{ room, target, reason, author: { senderKind: author.senderKind, senderName: author.senderName } }]
+    }) }
+  }
+  async function notify({ saved, requests }: ReturnType<typeof post>) {
+    const notified: string[] = []
+    const warnings: { target: string; code: WakeWarning }[] = []
+    const wake = deps.wake
+    if (wake) {
+      const outcomes = await Promise.all(requests.map(async request => {
+        try { return await wake(request) } catch { return "wake_failed" as const }
+      }))
+      requests.forEach(({ target }, index) => {
+        const code = outcomes[index]
+        if (code) warnings.push({ target, code })
+        else notified.push(target)
+      })
+    }
+    return { ...saved, notified, ...(warnings.length && { warnings }) }
   }
   return {
     setProgress: (sessionId: unknown, roomId: unknown, value: unknown) => run(async () => {
@@ -189,11 +218,12 @@ export function createRooms(deps: Dependencies) {
         throw new RoomError("forbidden")
       if (!existing) await sessions.put(sessionId, { roomId, employeeId, sessionId })
     }),
-    postUserMessage: (roomId: unknown, input: MessageInput) => run(async () => post(find(roomId), input, { senderKind: "user" })),
+    postUserMessage: (roomId: unknown, input: MessageInput) =>
+      run(async () => post(find(roomId), input, { senderKind: "user" })).then(notify),
     sendMessage: (sessionId: unknown, roomId: unknown, input: MessageInput) => membership(async () => {
       const { room, author } = await roomCaller(sessionId, roomId)
       return post(room, input, author)
-    }),
+    }).then(notify),
     readMessages: (roomId: unknown, input: { beforeSeq?: unknown; afterSeq?: unknown; limit?: unknown }) => membership(async () => {
       const room = find(roomId)
       const { beforeSeq, afterSeq } = input

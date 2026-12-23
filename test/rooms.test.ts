@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest"
+import { afterEach, expect, it, vi } from "vitest"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,7 +11,7 @@ import { createRooms } from "../src/host/rooms.js"
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose() })
 
-function fixture(beforeEmployeeDelete?: () => Promise<void>) {
+function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<typeof createRooms>[0]["wake"]) {
   const temp = mkdtempSync(join(tmpdir(), "bureau-rooms-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages: ReturnType<typeof openRoomMessages> | undefined
@@ -22,15 +22,54 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>) {
     const directory = createDirectory({ storage, skills: { list: async () => [] }, mcp: { list: async () => [] },
       async onEmployeeDelete(id) { await rooms.removeEmployee(id); await beforeEmployeeDelete?.() } })
     const rooms = createRooms({ storage, directory, messages: messages ??= openRoomMessages(join(temp, "messages.db")),
-      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b",
+      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake,
       workspaces: async () => [{ path: "/registered", name: "Registered" }],
     })
     return createBureau({ storage: { ready: async () => true } }, {
       storage: async () => storage, directory: async () => directory, rooms: async () => rooms,
     })
   }
-  return { open, close }
+  return { open, close, storage }
 }
+
+it("wakes only the eligible targets after saving, without passing the message body to delivery", async () => {
+  const wake = vi.fn<NonNullable<Parameters<typeof createRooms>[0]["wake"]>>().mockResolvedValue(undefined)
+  const bureau = fixture(undefined, wake).open()
+  const rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [lin, sam] } = await directory.setEmployees([{ name: "Lin" }, { name: "Sam" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id, sam!.id] })
+  await rooms.bindRoomSession(room.id, lin!.id, "room-session")
+  await directory.setEmployees([{ id: sam!.id, disabled: true }])
+  wake.mockImplementation(async () => {
+    expect((await rooms.readMessages(room.id, {})).messages.length).toBeGreaterThan(0)
+    return undefined
+  })
+  expect(await rooms.postUserMessage(room.id, { content: "secret", mentions: [lin!.id, lin!.id, sam!.id] }))
+    .toMatchObject({ notified: [lin!.id] })
+  expect(await rooms.postUserMessage(room.id, { content: "secret" })).toMatchObject({ notified: ["coordinator"] })
+  expect(await rooms.sendMessage("room-session", room.id, { kind: "report", content: "secret", mentions: [lin!.id, "coordinator"] }))
+    .toMatchObject({ notified: ["coordinator"] })
+  expect(await rooms.sendMessage("coordinator-a", room.id, { content: "secret", mentions: ["coordinator", lin!.id] }))
+    .toMatchObject({ notified: [lin!.id] })
+  expect(wake.mock.calls.map(([request]) => [request.target, request.reason])).toEqual([
+    [lin!.id, "mention"], ["coordinator", "user"], ["coordinator", "report"], [lin!.id, "mention"],
+  ])
+  expect(JSON.stringify(wake.mock.calls)).not.toContain("secret")
+})
+
+it("returns a wake warning without rolling back, and does not deliver for archived rooms", async () => {
+  const wake = vi.fn().mockRejectedValue(new Error("offline"))
+  const { open, storage } = fixture(undefined, wake)
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  expect(await rooms.postUserMessage(room.id, { content: "Keep this" })).toMatchObject({ seq: 1, notified: [],
+    warnings: [{ code: "wake_failed", target: "coordinator" }] })
+  expect((await rooms.readMessages(room.id, {})).messages).toMatchObject([{ content: "Keep this" }])
+  await storage.table("rooms", value => value).put(room.id, { ...room, archived: true })
+  await expect(rooms.postUserMessage(room.id, { content: "Do not send" })).rejects.toMatchObject({ code: "room_archived" })
+  expect(wake).toHaveBeenCalledTimes(1)
+})
 
 it("binds a coordinator-created room to a registered workspace and restores it through the room list", async () => {
   const { open } = fixture()
