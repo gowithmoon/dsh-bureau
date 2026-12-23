@@ -71,6 +71,24 @@ it("returns a wake warning without rolling back, and does not deliver for archiv
   expect(wake).toHaveBeenCalledTimes(1)
 })
 
+it("verifies room session identity across reopen and rejects bindings to other conversation roles", async () => {
+  const { open } = fixture()
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id] })
+  await expect(rooms.bindRoomSession(room.id, lin!.id, "coordinator-a")).rejects.toMatchObject({ code: "invalid_input" })
+  await rooms.bindRoomSession(room.id, lin!.id, "task-session")
+  const reopened = await open().rooms()
+  expect(await reopened.taskSession("task-session")).toMatchObject({ roomId: room.id, employeeId: lin!.id, workspacePath: "/registered" })
+  expect(await reopened.taskSession("unrelated-session")).toBeUndefined()
+  await (await bureau.directory()).setEmployees([{ id: lin!.id, disabled: true }])
+  expect(await reopened.canDispatch(room.id, lin!.id)).toBe(false)
+  expect(await reopened.taskSession("task-session")).toMatchObject({ employeeId: lin!.id })
+  await (await bureau.directory()).execute({ action: "employee.delete", id: lin!.id, confirmed: true })
+  expect(await reopened.taskSession("task-session")).toBeUndefined()
+})
+
 it("binds a coordinator-created room to a registered workspace and restores it through the room list", async () => {
   const { open } = fixture()
   const rooms = await open().rooms()

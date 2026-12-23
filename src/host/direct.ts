@@ -12,10 +12,10 @@ interface Dependencies {
   create(workspaceId: string, sessionId: string): Promise<{ sessionId: string; agentPreset?: string }>
   resume(sessionId: string): Promise<void>
 }
-export function createDirect(deps: Dependencies) {
-  const store = createVersionedStore<Binding[]>({
-    async get() { return (await deps.storage()).state("direct-bindings").get() },
-    async set(value) { await (await deps.storage()).state("direct-bindings").set(value) },
+export function directBindings(storage: Dependencies["storage"]) {
+  return createVersionedStore<Binding[]>({
+    async get() { return (await storage()).state("direct-bindings").get() },
+    async set(value) { await (await storage()).state("direct-bindings").set(value) },
   }, { version: 1, initial: () => [], decode(raw) {
     if (!Array.isArray(raw) || raw.some(item => !item || [item.sessionId, item.employeeId, item.cwd, item.preset]
       .some(value => typeof value !== "string" || !value))) throw new StorageError("storage_invalid")
@@ -23,6 +23,9 @@ export function createDirect(deps: Dependencies) {
       throw new StorageError("storage_invalid")
     return raw
   } })
+}
+export function createDirect(deps: Dependencies) {
+  const store = directBindings(deps.storage)
   const run = serialQueue()
   const pending = new Map<string, string>()
   return {

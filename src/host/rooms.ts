@@ -86,9 +86,11 @@ interface Dependencies {
   messages: ReturnType<typeof openRoomMessages>
   directory: ReturnType<typeof createDirectory>
   isCoordinator(id: string): Promise<boolean>
+  isDirect?(id: string): Promise<boolean>
   workspaces(): Promise<readonly Workspace[]>
   onChange?(id: string): void
-  wake?(request: RoomWake): Promise<WakeWarning | undefined>
+  wake?(request: RoomWake): Promise<WakeWarning | "skipped" | undefined>
+  onTaskRemoved?(sessionId: string): void
 }
 
 export function createRooms(deps: Dependencies) {
@@ -128,6 +130,31 @@ export function createRooms(deps: Dependencies) {
   const cursors = deps.storage.table("read_cursors", decodeCursor)
   const sessions = deps.storage.table("room_sessions", decodeSession)
   const progress = deps.storage.table("progress", decodeProgress)
+  function taskRecords() {
+    const pairs = new Set<string>()
+    return sessions.entries().map(([key, binding]) => {
+      const pair = JSON.stringify([binding.roomId, binding.employeeId])
+      if (key !== binding.sessionId || pairs.has(pair)) throw new StorageError("storage_invalid")
+      pairs.add(pair)
+      return binding
+    })
+  }
+  async function otherRole(sessionId: string) {
+    return await deps.isCoordinator(sessionId) || await deps.isDirect?.(sessionId)
+  }
+  async function verifiedTask(binding: RoomSession | undefined) {
+    if (!binding) return
+    const employee = employees.get(binding.employeeId)
+    const room = table.get(binding.roomId)
+    if (room?.id !== binding.roomId || employee?.id !== binding.employeeId ||
+      !room.participantIds.includes(binding.employeeId) || await otherRole(binding.sessionId)) return
+    return { ...binding, workspacePath: room.workspacePath, archived: room.archived }
+  }
+  async function dropTask(binding: RoomSession) {
+    await cursors.delete(cursorKey(binding.roomId, binding.sessionId))
+    await sessions.delete(binding.sessionId)
+    deps.onTaskRemoved?.(binding.sessionId)
+  }
   function details(room: Room): RoomDetails {
     const people = new Map(employees.entries())
     const names = new Map(departments.entries().map(([id, item]) => [id, item.name]))
@@ -150,12 +177,13 @@ export function createRooms(deps: Dependencies) {
       if (room.ownerSessionId !== sessionId) throw new RoomError("forbidden")
       return { room, sessionId, author: { senderKind: "coordinator" } as const }
     }
-    const binding = sessions.get(sessionId)
+    const binding = taskRecords().find(row => row.sessionId === sessionId)
     if (!binding) throw new RoomError("unknown_caller")
     if (binding.roomId !== roomId) throw new RoomError("forbidden")
     const room = find(roomId)
     const employee = employees.get(binding.employeeId)
-    if (!employee || !room.participantIds.includes(employee.id)) throw new RoomError("forbidden")
+    if (employee?.id !== binding.employeeId || !room.participantIds.includes(employee.id) || await deps.isDirect?.(sessionId))
+      throw new RoomError("forbidden")
     if (employee.disabled) throw new RoomError("disabled_employee")
     return { room, sessionId, author: { senderKind: "employee", senderEmployeeId: employee.id, senderName: employee.name } as const }
   }
@@ -191,13 +219,30 @@ export function createRooms(deps: Dependencies) {
       }))
       requests.forEach(({ target }, index) => {
         const code = outcomes[index]
-        if (code) warnings.push({ target, code })
-        else notified.push(target)
+        if (code === undefined) notified.push(target)
+        else if (code !== "skipped") warnings.push({ target, code })
       })
     }
     return { ...saved, notified, ...(warnings.length && { warnings }) }
   }
   return {
+    taskSession: (sessionId: string) => membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId))),
+    taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
+      verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
+    canDispatch: (roomId: string, employeeId?: string) => membership(async () => {
+      const room = table.get(roomId)
+      if (room?.id !== roomId || room.archived) return false
+      if (employeeId === undefined) return true
+      const employee = employees.get(employeeId)
+      return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
+    }),
+    pruneTaskSessions: () => membership(async () => {
+      for (const binding of taskRecords()) {
+        const room = table.get(binding.roomId)
+        if (room?.id !== binding.roomId || !room.participantIds.includes(binding.employeeId) ||
+          employees.get(binding.employeeId)?.id !== binding.employeeId) await dropTask(binding)
+      }
+    }),
     setProgress: (sessionId: unknown, roomId: unknown, value: unknown) => run(async () => {
       const room = await ownedRoom(sessionId, roomId)
       assertEditable(room)
@@ -211,9 +256,9 @@ export function createRooms(deps: Dependencies) {
       assertEditable(room)
       if (!room.participantIds.includes(employeeId)) throw new RoomError("forbidden")
       eligible([employeeId])
-      if (!isId(sessionId) || await deps.isCoordinator(sessionId)) throw new RoomError("invalid_input")
-      const existing = sessions.entries().find(([, item]) => item.sessionId === sessionId ||
-        (item.roomId === roomId && item.employeeId === employeeId))?.[1]
+      if (!isId(sessionId) || await otherRole(sessionId)) throw new RoomError("invalid_input")
+      const existing = taskRecords().find(item => item.sessionId === sessionId ||
+        (item.roomId === roomId && item.employeeId === employeeId))
       if (existing && (existing.roomId !== roomId || existing.employeeId !== employeeId || existing.sessionId !== sessionId))
         throw new RoomError("forbidden")
       if (!existing) await sessions.put(sessionId, { roomId, employeeId, sessionId })
@@ -285,10 +330,7 @@ export function createRooms(deps: Dependencies) {
       return next
     }),
     removeEmployee: (employeeId: string) => run(async () => {
-      for (const [key, session] of sessions.entries()) if (session.employeeId === employeeId) {
-        await cursors.delete(cursorKey(session.roomId, session.sessionId))
-        await sessions.delete(key)
-      }
+      for (const session of taskRecords()) if (session.employeeId === employeeId) await dropTask(session)
       for (const room of records()) if (room.participantIds.includes(employeeId)) {
         await table.put(room.id, { ...room, participantIds: room.participantIds.filter(id => id !== employeeId), updatedAt: Date.now() })
         deps.onChange?.(room.id)

@@ -10,7 +10,7 @@ const boolean = { type: "boolean" }
 const strings = { type: "array", items: string }
 const shape = (properties: object, required: string[] = []) => ({ type: "object", additionalProperties: false, properties, required })
 
-export function installRoomTools(agent: Agent, bureau: Bureau) {
+export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinator" | "employee" = "coordinator") {
   const disposers: (() => void)[] = []
   const dispose = () => { for (const undo of disposers.splice(0).reverse()) undo() }
   function register(name: string, description: string, parameters: object,
@@ -44,6 +44,7 @@ export function installRoomTools(agent: Agent, bureau: Bureau) {
     register("bureau_read_room", "Read task room details and messages. Omit afterSeq to advance this session’s read cursor.",
       shape({ roomId: string, afterSeq: cursor, limit: { type: "integer", minimum: 1, maximum: 100 } }, ["roomId"]),
       async (args, id) => (await bureau.rooms()).readRoom(id, args.roomId, args))
+    if (role === "employee") return dispose
     register("bureau_progress", "Replace the current progress card of a task room owned by this coordinator conversation.",
       shape({ roomId: string, steps: { type: "array", maxItems: 20, items: shape({
         title: { ...string, maxLength: 200 }, status: { enum: ["pending", "running", "done", "blocked", "failed"] },
