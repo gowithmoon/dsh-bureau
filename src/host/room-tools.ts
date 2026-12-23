@@ -37,6 +37,19 @@ export function installRoomTools(agent: Agent, bureau: Bureau) {
     return bureau.directory()
   }
   try {
+    const cursor = { type: "integer", minimum: 0 }
+    register("bureau_send_message", "Save a plain-text task room message.",
+      shape({ roomId: string, content: { ...string, maxLength: 32_000 }, mentions: strings, kind: { enum: ["text", "report"] } }, ["roomId", "content"]),
+      async (args, id) => (await bureau.rooms()).sendMessage(id, args.roomId, args))
+    register("bureau_read_room", "Read task room details and messages. Omit afterSeq to advance this session’s read cursor.",
+      shape({ roomId: string, afterSeq: cursor, limit: { type: "integer", minimum: 1, maximum: 100 } }, ["roomId"]),
+      async (args, id) => (await bureau.rooms()).readRoom(id, args.roomId, args))
+    register("bureau_progress", "Replace the current progress card of a task room owned by this coordinator conversation.",
+      shape({ roomId: string, steps: { type: "array", maxItems: 20, items: shape({
+        title: { ...string, maxLength: 200 }, status: { enum: ["pending", "running", "done", "blocked", "failed"] },
+        detail: { type: "string", maxLength: 2000 },
+      }, ["title", "status"]) } }, ["roomId", "steps"]),
+      async (args, id) => (await bureau.rooms()).setProgress(id, args.roomId, args.steps))
     register("bureau_toolset", "List registered workspaces, departments, skills and configured MCP servers for Bureau.", shape({}), async (_args, id) => {
       const snapshot = await (await directory(id)).read()
       return { workspaces: await (await bureau.rooms()).workspaces(),

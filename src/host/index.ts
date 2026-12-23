@@ -1,9 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { mkdir } from "node:fs/promises"
+import { join } from "node:path"
 import { installCoordinator } from "./coordinator-host.js"
 import { coordinatorBindings } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
 import { roomsPath } from "../shared/rooms.js"
+import { openRoomMessages } from "./room-messages.js"
 import { createBureau } from "./bureau.js"
 import { openBureauStorage, type BureauStorageDomain } from "./bureau-storage.js"
 import { createDirectory } from "./directory.js"
@@ -15,6 +18,7 @@ interface HostContext {
   effect(acquire: () => () => void | Promise<void>, label: string): unknown
   provide(name: "bureau", value: ReturnType<typeof createBureau>): unknown
   get(name: "storageDomain" | "skills" | "mcpManager" | "workspaceRegistry"): unknown
+  profileContext: { home: string }
   inject(deps: ["webServer"], apply: (ctx: WebContext) => void): unknown
   inject(...args: Parameters<Parameters<typeof installCoordinator>[0]["inject"]>): unknown
 }
@@ -25,6 +29,12 @@ type Route = { kind: "exact"; path: string; auth: "required" } & (
 interface WebContext extends HostContext { webServer: { register(route: Route): () => void } }
 
 export function apply(ctx: HostContext): void {
+  let messageStore: Promise<ReturnType<typeof openRoomMessages>> | undefined
+  const messages = () => messageStore ??= (async () => {
+    const directory = join(ctx.profileContext.home, "data", "bureau")
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    return openRoomMessages(join(directory, "messages.db"))
+  })()
   let opened: ReturnType<typeof openBureauStorage> | undefined
   let directory: ReturnType<typeof createDirectory> | undefined
   let rooms: ReturnType<typeof createRooms> | undefined
@@ -37,11 +47,13 @@ export function apply(ctx: HostContext): void {
   }
   ctx.effect(() => async () => {
     disposed = true
+    const db = await messageStore?.catch(() => undefined)
+    db?.close()
     const handle = await opened?.catch(() => undefined)
     await handle?.close()
   }, "bureau: versioned storage")
   const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() {
-    try { await storage(); return true } catch { return false }
+    try { await storage(); await messages(); return true } catch { return false }
   } } }, { storage, async directory() {
     const store = await storage()
     return directory ??= createDirectory({
@@ -59,8 +71,11 @@ export function apply(ctx: HostContext): void {
   }, async rooms() {
     const store = await storage()
     const people = await bureau.directory()
+    if (disposed) throw new Error("Bureau storage closed")
+    const db = await messages()
+    if (disposed) throw new Error("Bureau storage closed")
     const bindings = coordinatorBindings(storage)
-    return rooms ??= createRooms({ storage: store, directory: people,
+    return rooms ??= createRooms({ storage: store, directory: people, messages: db,
       isCoordinator: async id => (await bindings.read()).some(item => item.sessionId === id),
       async workspaces() {
         const registry = ctx.get("workspaceRegistry") as { list(): readonly { path: string; title: string }[] }

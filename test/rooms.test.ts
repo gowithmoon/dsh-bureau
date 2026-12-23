@@ -1,15 +1,27 @@
-import { expect, it } from "vitest"
+import { afterEach, expect, it } from "vitest"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { openRoomMessages } from "../src/host/room-messages.js"
 import { createBureau } from "../src/host/bureau.js"
 import { memoryBureauStorage } from "../src/host/bureau-storage.js"
 import { createDirectory } from "../src/host/directory.js"
 import { createRooms } from "../src/host/rooms.js"
 
-function fixture() {
+const cleanup: (() => void)[] = []
+afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose() })
+
+function fixture(beforeEmployeeDelete?: () => Promise<void>) {
+  const temp = mkdtempSync(join(tmpdir(), "bureau-rooms-"))
+  cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
+  let messages: ReturnType<typeof openRoomMessages> | undefined
+  const close = () => { messages?.close(); messages = undefined }
+  cleanup.push(close)
   const storage = memoryBureauStorage()
   const open = () => {
     const directory = createDirectory({ storage, skills: { list: async () => [] }, mcp: { list: async () => [] },
-      onEmployeeDelete: id => rooms.removeEmployee(id) })
-    const rooms = createRooms({ storage, directory,
+      async onEmployeeDelete(id) { await rooms.removeEmployee(id); await beforeEmployeeDelete?.() } })
+    const rooms = createRooms({ storage, directory, messages: messages ??= openRoomMessages(join(temp, "messages.db")),
       isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b",
       workspaces: async () => [{ path: "/registered", name: "Registered" }],
     })
@@ -17,7 +29,7 @@ function fixture() {
       storage: async () => storage, directory: async () => directory, rooms: async () => rooms,
     })
   }
-  return { open }
+  return { open, close }
 }
 
 it("binds a coordinator-created room to a registered workspace and restores it through the room list", async () => {
@@ -65,4 +77,79 @@ it("recruits through the shared directory, selects existing members and removes 
   ])
   await directory.execute({ action: "employee.delete", id: lin!.id, confirmed: true })
   expect((await rooms.details(room.id)).room.participantIds).toEqual([sam!.id])
+})
+
+it("paginates in sequence order, remembers tool reads across restart, and does not mark UI or explicit history reads as read", async () => {
+  const { open, close } = fixture()
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  for (const content of ["One", "Two", "Three", "Four"]) await rooms.postUserMessage(room.id, { content })
+  const page = await rooms.readMessages(room.id, { limit: 2, beforeSeq: 4 })
+  expect(page.messages.map(item => [item.seq, item.content])).toEqual([[2, "Two"], [3, "Three"]])
+  expect(page.hasMore).toBe(true)
+  const explicit = await rooms.readRoom("coordinator-a", room.id, { afterSeq: 2 })
+  expect(explicit.messages.map(item => item.seq)).toEqual([3, 4])
+  expect(await rooms.readRoom("coordinator-a", room.id, { limit: 2 })).toMatchObject({
+    messages: [{ seq: 1 }, { seq: 2 }], nextAfterSeq: 2, hasMore: true,
+  })
+  close()
+  const restarted = await open().rooms()
+  expect(await restarted.readRoom("coordinator-a", room.id, {})).toMatchObject({
+    messages: [{ seq: 3 }, { seq: 4 }], nextAfterSeq: 4, hasMore: false,
+  })
+  const next = await restarted.postUserMessage(room.id, { content: "Five" })
+  expect(next.seq).toBe(5)
+  expect((await restarted.readRoom("coordinator-a", room.id, {})).messages.map(item => item.seq)).toEqual([5])
+})
+
+it("keeps the original author name after employee rename and deletion and removes the room binding", async () => {
+  const bureau = fixture().open()
+  const rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [lin] } = await directory.setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id] })
+  await rooms.bindRoomSession(room.id, lin!.id, "room-session")
+  await rooms.sendMessage("room-session", room.id, { content: "First report", kind: "report" })
+  await directory.setEmployees([{ id: lin!.id, name: "Changed" }])
+  expect((await rooms.readMessages(room.id, {})).messages[0]).toMatchObject({ senderName: "Lin", senderDeleted: false })
+  await directory.execute({ action: "employee.delete", id: lin!.id, confirmed: true })
+  expect((await rooms.details(room.id)).participants).toEqual([])
+  expect((await rooms.readMessages(room.id, {})).messages[0]).toMatchObject({ senderName: "Lin", senderDeleted: true, content: "First report" })
+  await expect(rooms.readRoom("room-session", room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
+})
+
+it("returns a deleted author snapshot even if history is requested as soon as room references are cleaned up", async () => {
+  let reached!: () => void
+  let finish!: () => void
+  const cleanupReached = new Promise<void>(resolve => { reached = resolve })
+  const finishDeletion = new Promise<void>(resolve => { finish = resolve })
+  const bureau = fixture(async () => { reached(); await finishDeletion }).open()
+  const rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [lin] } = await directory.setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id] })
+  await rooms.bindRoomSession(room.id, lin!.id, "room-session")
+  await rooms.sendMessage("room-session", room.id, { content: "Report", kind: "report" })
+  const deletion = directory.execute({ action: "employee.delete", id: lin!.id, confirmed: true })
+  await cleanupReached
+  const page = rooms.readMessages(room.id, {})
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+  } finally { finish() }
+  await deletion
+  expect((await page).messages[0]).toMatchObject({ senderName: "Lin", senderDeleted: true })
+})
+
+it("exposes an empty progress card and persists owner-only whole-card replacement", async () => {
+  const { open } = fixture()
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  expect((await rooms.details(room.id)).progress).toBeNull()
+  await expect(rooms.setProgress("coordinator-b", room.id, [])).rejects.toMatchObject({ code: "forbidden" })
+  await expect(rooms.setProgress("ordinary", room.id, [])).rejects.toMatchObject({ code: "unknown_caller" })
+  await rooms.setProgress("coordinator-a", room.id, [{ title: "Prepare", status: "running", detail: "Reviewing" }])
+  await expect(rooms.setProgress("coordinator-a", room.id, [{ title: "Bad", status: "other" }])).rejects.toMatchObject({ code: "invalid_input" })
+  expect((await rooms.details(room.id)).progress?.steps[0]?.title).toBe("Prepare")
+  await rooms.setProgress("coordinator-a", room.id, [{ title: "Release", status: "blocked" }])
+  expect((await (await open().rooms()).readRoom("coordinator-a", room.id, {})).progress?.steps).toEqual([{ title: "Release", status: "blocked" }])
 })

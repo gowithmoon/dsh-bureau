@@ -14,6 +14,13 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
       if (req.method === "GET") {
         const query = new URL(req.url ?? "", "http://localhost").searchParams
         const id = query.get("id")
+        if (query.get("view") === "messages" && id !== null) {
+          const number = (key: string) => {
+            const raw = query.get(key)
+            return raw === null ? undefined : /^\d+$/.test(raw) ? Number(raw) : NaN
+          }
+          return send(200, await rooms.readMessages(id, { beforeSeq: number("beforeSeq"), afterSeq: number("afterSeq"), limit: number("limit") }))
+        }
         return send(200, id === null ? await rooms.list({ includeArchived: query.get("includeArchived") === "true" }) : await rooms.details(id))
       }
       if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return send(405, { code: "invalid_input" }) }
@@ -23,10 +30,12 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
       let size = 0
       for await (const chunk of req.iterator({ destroyOnReturn: false })) {
         size += chunk.length
-        if (size > 8192) { req.resume(); return send(413, { code: "invalid_input" }) }
+        // JSON escaping can expand each input character to six bytes.
+        if (size > 200_000) { req.resume(); return send(413, { code: "invalid_input" }) }
         chunks.push(chunk)
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      if (body?.action === "send") return send(201, await rooms.postUserMessage(body.roomId, { content: body.content, mentions: body.mentions }))
       if (body?.action !== "rename") return send(400, { code: "invalid_input" })
       return send(200, await rooms.rename(body.roomId, body.title))
     } catch (error) {

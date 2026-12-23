@@ -1,6 +1,6 @@
 import { StorageError, type VersionedState } from "./storage.js"
 
-const tables = ["employees", "departments", "rooms", "state"] as const
+const tables = ["employees", "departments", "rooms", "room_sessions", "read_cursors", "progress", "state"] as const
 type TableName = typeof tables[number]
 interface RawTable {
   entries(): Iterable<[string, unknown]>
@@ -19,7 +19,8 @@ function checkEnvelope(raw: unknown) {
 // The installed DomainFacility decodes stored table values via schema.parse.
 const valueSchema = { parse: checkEnvelope }
 const spec = { name: "bureau", version: 1, layout: "per-record", tables: {
-  employees: { valueSchema }, departments: { valueSchema }, rooms: { valueSchema }, state: { valueSchema },
+  employees: { valueSchema }, departments: { valueSchema }, rooms: { valueSchema }, "room_sessions": { valueSchema },
+  "read_cursors": { valueSchema }, progress: { valueSchema }, state: { valueSchema },
 } } as const
 export interface BureauStorageDomain { open(declaration: typeof spec): Promise<Domain> }
 
@@ -31,14 +32,17 @@ function storageFrom(rawTable: (name: TableName) => RawTable) {
     },
     table<T>(name: Exclude<TableName, "state">, decode: (value: unknown) => T) {
       const table = rawTable(name)
+      function decodeRecord(raw: unknown) {
+        const record = checkEnvelope(raw)
+        if (record.version !== 1) throw new StorageError("storage_incompatible")
+        return decode(structuredClone(record.value))
+      }
       return {
-        entries() {
-          return Array.from(table.entries(), ([key, raw]): [string, T] => {
-            const record = checkEnvelope(raw)
-            if (record.version !== 1) throw new StorageError("storage_incompatible")
-            return [key, decode(structuredClone(record.value))]
-          })
+        get(key: string) {
+          const raw = table.get(key)
+          return raw === undefined ? undefined : decodeRecord(raw)
         },
+        entries() { return Array.from(table.entries(), ([key, raw]): [string, T] => [key, decodeRecord(raw)]) },
         put(key: string, value: T) { return table.put(key, { version: 1, value: structuredClone(decode(value)) }) },
         delete(key: string) { return table.delete(key) },
       }
