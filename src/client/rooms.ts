@@ -66,7 +66,7 @@ export function RoomPanel(props: Props) {
     !!rooms?.length && h("div", { className: "bureau-rooms" },
       h("ul", { className: "bureau-room-list", "aria-label": labels.room }, rooms.map(room => h("li", { key: room.id },
         h("button", { type: "button", "aria-pressed": room.id === id, onClick: () => select(room.id) }, room.title,
-          h("time", { dateTime: new Date(room.createdAt).toISOString() }, date.format(room.createdAt)))))),
+          h("time", { dateTime: new Date(room.lastMessageAt ?? room.createdAt).toISOString() }, date.format(room.lastMessageAt ?? room.createdAt)))))),
       id && h(RoomInfo, { ...props, key: id, id, refresh, activity })))
 }
 

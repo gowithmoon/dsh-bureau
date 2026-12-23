@@ -51,6 +51,7 @@ export function openRoomMessages(path: string) {
       kind, content, mentions, created_at createdAt FROM messages WHERE room_id = ?`
     const older = db.prepare(`${select} AND seq < ? ORDER BY seq DESC LIMIT ?`)
     const newer = db.prepare(`${select} AND seq > ? ORDER BY seq ASC LIMIT ?`)
+    const latest = db.prepare("SELECT created_at AS at FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1")
     const enqueue = db.prepare(`INSERT INTO wakes (id, room_id, target, reason, sender_kind, sender_name)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (room_id, target) WHERE claimed = 0 DO UPDATE SET
       reason = excluded.reason, sender_kind = excluded.sender_kind, sender_name = excluded.sender_name`)
@@ -69,6 +70,7 @@ export function openRoomMessages(path: string) {
     const clearEmployee = db.prepare("DELETE FROM wake_warnings WHERE target = ?")
     const warnings = db.prepare("SELECT target, code FROM wake_warnings WHERE room_id = ? ORDER BY target")
     return {
+      latestAt: (roomId: string) => (latest.get(roomId) as { at: number } | undefined)?.at,
       append(roomId: string, message: Omit<RoomMessage, "seq" | "id" | "createdAt">, targets: readonly WakeTarget[] = []) {
         const messageId = randomUUID()
         db.exec("BEGIN IMMEDIATE")

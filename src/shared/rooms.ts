@@ -9,6 +9,7 @@ export interface Room {
   archived: boolean
   createdAt: number
   updatedAt: number
+  lastMessageAt?: number
 }
 
 export interface RoomDetails {

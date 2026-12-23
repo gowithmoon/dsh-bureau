@@ -346,7 +346,8 @@ export function createRooms(deps: Dependencies) {
     }),
     list: (options: { includeArchived?: boolean } = {}) => run(async () => records()
       .filter(room => options.includeArchived || !room.archived)
-      .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))),
+      .map(room => ({ ...room, lastMessageAt: deps.messages.latestAt(room.id) }))
+      .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt) || a.id.localeCompare(b.id))),
     details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId))),
     rename: (roomId: unknown, value: unknown) => run(async () => {
       const room = find(roomId)

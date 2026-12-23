@@ -137,6 +137,23 @@ it("binds a coordinator-created room to a registered workspace and restores it t
     ownerSessionId: "coordinator-a", workspacePath: "/registered", archived: false, participantIds: [] })])
 })
 
+it("lists rooms by latest message and not later title edits", async () => {
+  const clock = vi.spyOn(Date, "now")
+  try {
+    const rooms = await fixture().open().rooms()
+    clock.mockReturnValue(100)
+    const first = await rooms.create("coordinator-a", { title: "First", workspacePath: "/registered" })
+    clock.mockReturnValue(200)
+    const second = await rooms.create("coordinator-a", { title: "Second", workspacePath: "/registered" })
+    expect((await rooms.list()).map(r => r.id)).toEqual([second.id, first.id])
+    clock.mockReturnValue(300)
+    await rooms.postUserMessage(first.id, { content: "Latest activity" })
+    clock.mockReturnValue(400)
+    await rooms.rename(second.id, "Edited")
+    expect((await rooms.list()).map(r => r.id)).toEqual([first.id, second.id])
+  } finally { clock.mockRestore() }
+})
+
 it("rejects unauthorized callers, unregistered workspaces and ineligible participants without changing the room", async () => {
   const bureau = fixture().open()
   const directory = await bureau.directory()
