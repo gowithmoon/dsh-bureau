@@ -77,22 +77,11 @@ export function openRoomMessages(path: string) {
         try {
           const { seq } = insert.get(messageId, roomId, roomId, message.senderKind, message.senderEmployeeId ?? null,
             message.senderName ?? null, message.kind, message.content, JSON.stringify(message.mentions), Date.now()) as { seq: number }
-          let wakeFailed = false
-          if (targets.length) {
-            db.exec("SAVEPOINT wake_enqueue")
-            try {
-              for (const { target, reason, author } of targets)
-                enqueue.run(randomUUID(), roomId, target, reason, author.senderKind, author.senderName ?? null)
-            } catch (error) {
-              db.exec("ROLLBACK TO wake_enqueue")
-              wakeFailed = true
-              console.error("Bureau could not queue room wake", { roomId, messageId }, error)
-            }
-            db.exec("RELEASE wake_enqueue")
-            if (wakeFailed) for (const { target } of targets) warn.run(roomId, target, "wake_failed")
-          }
+          // A successful send always has durable delivery intent. Warning writes are not part of this transaction.
+          for (const { target, reason, author } of targets)
+            enqueue.run(randomUUID(), roomId, target, reason, author.senderKind, author.senderName ?? null)
           db.exec("COMMIT")
-          return { messageId, seq, wakeFailed }
+          return { messageId, seq }
         } catch (error) { db.exec("ROLLBACK"); throw error }
       },
       wakes: {

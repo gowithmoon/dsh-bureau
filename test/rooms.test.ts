@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { createServer } from "node:http"
 import { once } from "node:events"
+import { DatabaseSync } from "node:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -32,8 +33,27 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
       storage: async () => storage, directory: async () => directory, rooms: async () => rooms,
     })
   }
-  return { open, close, storage }
+  const sql = (statement: string) => {
+    const db = new DatabaseSync(join(temp, "messages.db"))
+    try { db.exec(statement) } finally { db.close() }
+  }
+  return { open, close, storage, sql }
 }
+
+it("rejects a send when its durable intent cannot be stored and admits a clean retry", async () => {
+  const wake = vi.fn().mockResolvedValue(undefined)
+  const { open, sql } = fixture(undefined, wake)
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered" })
+  sql("CREATE TRIGGER refuse_wake BEFORE INSERT ON wakes BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END")
+  const input = { content: "Retry this" }
+  await expect(rooms.queueUserMessage(room.id, input)).rejects.toThrow("queue unavailable")
+  expect((await rooms.readMessages(room.id, {})).messages).toEqual([])
+  expect(wake).not.toHaveBeenCalled()
+  sql("DROP TRIGGER refuse_wake")
+  expect(await rooms.queueUserMessage(room.id, input)).toMatchObject({ seq: 1 })
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
+})
 
 it("returns a successful HTTP send before delivery finishes and exposes a later delivery failure across reopen", async () => {
   let finish!: (value: "session_unavailable") => void

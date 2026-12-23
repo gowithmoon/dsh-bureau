@@ -210,9 +210,9 @@ export function createRooms(deps: Dependencies) {
       if (target !== "coordinator" && employees.get(target)?.disabled !== false) return []
       return [{ room, target, reason, author: { senderKind: author.senderKind, senderName: author.senderName } }]
     })
-    const { wakeFailed, ...saved } = deps.messages.append(room.id, { content, mentions, kind, ...author }, deps.wake ? requests : [])
+    const saved = deps.messages.append(room.id, { content, mentions, kind, ...author }, deps.wake ? requests : [])
     deps.onChange?.(room.id)
-    return { saved, requests, wakeFailed }
+    return { saved, requests }
   }
   async function deliver(request: RoomWake): Promise<WakeWarning | "skipped" | undefined> {
     let result
@@ -229,12 +229,12 @@ export function createRooms(deps: Dependencies) {
     const employee = employees.get(employeeId)
     return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
   })
-  async function notify({ saved, requests, wakeFailed }: ReturnType<typeof post>) {
+  async function notify({ saved, requests }: ReturnType<typeof post>) {
     const notified: string[] = []
     const warnings: { target: string; code: WakeWarning }[] = []
     const wake = deps.wake
     if (wake) {
-      const outcomes = await Promise.all(requests.map(request => wakeFailed ? "wake_failed" as const : deliver(request)))
+      const outcomes = await Promise.all(requests.map(deliver))
       requests.forEach(({ target }, index) => {
         const code = outcomes[index]
         if (code === undefined) notified.push(target)
