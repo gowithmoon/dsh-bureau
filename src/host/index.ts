@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { installCoordinator } from "./coordinator-host.js"
+import { createMemberAttachment, installDirect } from "./direct-host.js"
 import { coordinatorBindings } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
@@ -22,6 +23,7 @@ interface HostContext {
   profileContext: { home: string }
   inject(deps: ["webServer"], apply: (ctx: WebContext) => void): unknown
   inject(...args: Parameters<Parameters<typeof installCoordinator>[0]["inject"]>): unknown
+  inject(...args: Parameters<Parameters<typeof installDirect>[0]["inject"]>): unknown
 }
 type Route = { kind: "exact"; path: string; auth: "required" } & (
   | { resource(): Promise<Response> }
@@ -55,12 +57,14 @@ export function apply(ctx: HostContext): void {
     const handle = await opened?.catch(() => undefined)
     await handle?.close()
   }, "bureau: versioned storage")
+  const member = createMemberAttachment(ctx, storage)
   const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() {
     try { await storage(); await messages(); return true } catch { return false }
-  } } }, { storage, async directory() {
+  } } }, { storage, attachMember: member.attach, async directory() {
     const store = await storage()
     return directory ??= createDirectory({
       storage: store,
+      onEmployeeChange: member.refresh,
       async onEmployeeDelete(id) { await (await bureau.rooms()).removeEmployee(id) },
       skills: { async list() {
         const registry = ctx.get("skills") as { list(): Promise<{ name: string }[]> }
@@ -88,6 +92,7 @@ export function apply(ctx: HostContext): void {
   } })
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau)
+  installDirect(ctx, bureau.storage, member)
 
   ctx.inject(["webServer"], (web) => {
     web.effect(() => web.webServer.register({

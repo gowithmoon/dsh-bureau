@@ -1,6 +1,7 @@
 import * as React from "react"
 import en from "../../locale/directory.en.json" with { type: "json" }
 import zh from "../../locale/directory.zh.json" with { type: "json" }
+import { directPath, type DirectResult, type DirectWorkspace } from "../shared/direct.js"
 import { directoryNameLimit, directoryPath } from "../shared/directory.js"
 import type { CapabilityDirectory, DefaultField, DepartmentInput, DepartmentView, DirectoryCommand,
   DirectorySnapshot, EmployeeInput, EmployeeView, Language } from "../shared/directory.js"
@@ -310,7 +311,7 @@ function EmployeeEditor(props: EditorProps & { employee?: EmployeeView; snapshot
     h(CapabilityPickers, { t, capabilities, skills: draft.skills, mcp: draft.mcp,
       onSkills: value => change("skills", value), onMcp: value => change("mcp", value) }),
     employee && h("div", { role: "group", "aria-label": t("reserved"), style: actions },
-      button(t("openDirect"), undefined, true), button(t("roomSessions"), undefined, true),
+      button(t("roomSessions"), undefined, true),
       h("small", { style: secondary }, t("reserved"))))
 }
 
@@ -328,7 +329,49 @@ function employeeGroups(employees: EmployeeView[], departments: DepartmentView[]
   return [...groups.values(), { department: undefined, people: unassigned }].filter(({ people }) => people.length)
 }
 
-export function EmployeePanel(props: PanelProps = {}) {
+function DirectDialog({ employee, t, close, open }: { employee: EmployeeView; t: T; close(): void;
+  open(id: string, signal: AbortSignal): Promise<void> }) {
+  const [workspaces, setWorkspaces] = React.useState<readonly DirectWorkspace[]>()
+  const [selection, select] = React.useState("")
+  const [busy, setBusy] = React.useState(true)
+  const [error, setError] = React.useState<keyof typeof en>()
+  const controller = React.useMemo(() => new AbortController(), [])
+  async function run(workspaceId?: string, signal = controller.signal) {
+    setBusy(true); setError(undefined)
+    try {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
+      const response = await fetch(new URL(directPath, document.baseURI), { method: "POST", credentials: "same-origin", signal: deadline,
+        headers: { "Content-Type": "application/json", "x-bureau-request": "1" }, body: JSON.stringify({ employeeId: employee.id, workspaceId }) })
+      const result: DirectResult & { code?: string } = await response.json()
+      if (!response.ok) throw new Error(result.code)
+      if (result.sessionId) { await open(result.sessionId, deadline); if (!signal.aborted) close() }
+      else setWorkspaces(result.workspaces)
+    } catch (cause) {
+      const code = (cause as Error)?.message
+      if (!signal.aborted) setError(code === "invalid_workspace" ? "directInvalidWorkspace" : code === "disabled_employee" ? "directDisabled" : "directFailed")
+    } finally { if (!signal.aborted) setBusy(false) }
+  }
+  React.useEffect(() => {
+    const initial = new AbortController()
+    void run(undefined, initial.signal)
+    return () => initial.abort()
+  }, [])
+  React.useEffect(() => () => controller.abort(), [controller])
+  return h(Modal, { title: t("directWith", { name: employee.name }), close, busy },
+    h("p", null, t("directHelp")),
+    busy && h("p", { role: "status" }, t("loading")),
+    feedback(t, error),
+    error && button(t("retry"), () => { select(""); void run() }, busy),
+    workspaces?.length === 0 && h("p", null, t("directNoWorkspaces")),
+    !!workspaces?.length && h("form", { onSubmit: (event: React.FormEvent) => { event.preventDefault(); if (selection) void run(selection) } },
+      h("label", null, t("directWorkspace"), h("select", { value: selection, required: true, disabled: busy,
+        onChange: (event: React.ChangeEvent<HTMLSelectElement>) => select(event.target.value) },
+        h("option", { value: "" }, t("directChoose")),
+        workspaces.map(ws => h("option", { key: ws.id, value: ws.id }, `${ws.title || ws.path} — ${ws.path}`)))),
+      button(t("openDirect"), undefined, !selection || busy, "submit")))
+}
+
+export function EmployeePanel(props: PanelProps & { openNativeSession?: (id: string, signal: AbortSignal) => Promise<void> } = {}) {
   const t = translator(props)
   const state = useDirectory(props.lang ?? "zh")
   const { snapshot, busy, mutate, clearFeedback } = state
@@ -338,6 +381,7 @@ export function EmployeePanel(props: PanelProps = {}) {
   const departments = snapshot?.departments ?? []
   const names = new Map(departments.map(({ id, name }) => [id, name]))
   const groups = employeeGroups(snapshot?.employees ?? [], departments)
+  const [direct, setDirect] = React.useState<EmployeeView>()
   return h(DirectoryPanel, { kind: "employee", t, state, editing: !!editor,
     toolbar: button(t("newEmployee"), () => open({ kind: "new" }), !snapshot || busy) },
     groups.length === 0 && h("p", { style: secondary }, t("noEmployees")),
@@ -352,8 +396,10 @@ export function EmployeePanel(props: PanelProps = {}) {
           h("p", { style: gap }, t(disabled ? "disabled" : "enabled"), " · ", t("counts", { skills: skills.length, mcp: mcp.length })),
           h("div", { style: actions }, button(t("edit"), () => open({ kind: "edit", employee }), busy),
             button(t(disabled ? "enable" : "disable"), () => { void mutate({ action: "employee.toggle", id, disabled: !disabled }) }, busy),
-            button(t("remove"), () => open({ kind: "delete", employee }), busy)))
+            button(t("remove"), () => open({ kind: "delete", employee }), busy),
+            button(t("openDirect"), () => setDirect(employee), busy || disabled || !props.openNativeSession)))
       })))),
+    direct && props.openNativeSession && h(DirectDialog, { key: direct.id, employee: direct, t, close: () => setDirect(undefined), open: props.openNativeSession }),
     snapshot && (editor?.kind === "new" || editor?.kind === "edit") && h(EmployeeEditor,
       { ...modal, snapshot, employee: editor.kind === "edit" ? editor.employee : undefined }),
     editor?.kind === "delete" && h(Confirmation, { ...modal, title: t("remove"),

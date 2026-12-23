@@ -1,0 +1,52 @@
+import { randomUUID } from "node:crypto"
+import type { DirectResult, DirectWorkspace } from "../shared/direct.js"
+import type { BureauStorage } from "./bureau-storage.js"
+import { createVersionedStore, serialQueue, StorageError } from "./storage.js"
+
+interface Binding { sessionId: string; employeeId: string; cwd: string; preset: string }
+export class DirectError extends Error { constructor(readonly code: string) { super(code) } }
+interface Dependencies {
+  storage(): Promise<BureauStorage>
+  employee(id: string): { disabled: boolean } | undefined | Promise<{ disabled: boolean } | undefined>
+  workspaces(): readonly DirectWorkspace[]
+  create(workspaceId: string, sessionId: string): Promise<{ sessionId: string; agentPreset?: string }>
+  resume(sessionId: string): Promise<void>
+}
+export function createDirect(deps: Dependencies) {
+  const store = createVersionedStore<Binding[]>({
+    async get() { return (await deps.storage()).state("direct-bindings").get() },
+    async set(value) { await (await deps.storage()).state("direct-bindings").set(value) },
+  }, { version: 1, initial: () => [], decode(raw) {
+    if (!Array.isArray(raw) || raw.some(item => !item || [item.sessionId, item.employeeId, item.cwd, item.preset]
+      .some(value => typeof value !== "string" || !value))) throw new StorageError("storage_invalid")
+    if (new Set(raw.map(x => x.sessionId)).size !== raw.length || new Set(raw.map(x => x.employeeId)).size !== raw.length)
+      throw new StorageError("storage_invalid")
+    return raw
+  } })
+  const run = serialQueue()
+  const pending = new Map<string, string>()
+  return {
+    binding: async (id: string) => (await store.read()).find(row => row.sessionId === id),
+    async employeeFor(id: string) { return pending.get(id) ?? (await store.read()).find(row => row.sessionId === id)?.employeeId },
+    open: (employeeId: string, workspaceId?: string): Promise<DirectResult> => run(async () => {
+      const employee = await deps.employee(employeeId)
+      if (!employee) throw new DirectError("unknown_employee")
+      if (employee.disabled) throw new DirectError("disabled_employee")
+      const bound = (await store.read()).find(row => row.employeeId === employeeId)
+      if (bound) { await deps.resume(bound.sessionId); return { sessionId: bound.sessionId } }
+      const workspaces = deps.workspaces()
+      if (workspaceId === undefined) return { workspaces }
+      const workspace = workspaces.find(row => row.id === workspaceId)
+      if (!workspace) throw new DirectError("invalid_workspace")
+      const sessionId = `session-${randomUUID()}`
+      pending.set(sessionId, employeeId)
+      try {
+        const created = await deps.create(workspace.id, sessionId)
+        if (created.sessionId !== sessionId || !created.agentPreset) throw new DirectError("open_failed")
+        const binding = { sessionId, employeeId, cwd: workspace.path, preset: created.agentPreset }
+        await store.update(list => [...list, binding])
+        return { sessionId }
+      } finally { pending.delete(sessionId) }
+    }),
+  }
+}

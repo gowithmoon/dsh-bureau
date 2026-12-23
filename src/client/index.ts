@@ -86,7 +86,7 @@ function Page({ ctx, t }: { ctx: ClientContext; t: Translate }) {
     snapshot && (section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh,
       open: openNativeSession })
       : section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, setLabels: updateLabels, t })
-      : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base })
+      : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
       : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
       : h(RoomPanel, { snapshot, labels, t, language, open: openNativeSession })))
 }

@@ -11,6 +11,7 @@ interface Dependencies {
   mcp: { list(): Promise<readonly string[]> }
   // #33/#28 install cleanup for participants, bindings and active turns. Never delete a DSH session here.
   onEmployeeDelete?(id: string): Promise<void>
+  onEmployeeChange?(): void
 }
 interface SeedPrefs { departmentSeedVersion: 0 | 1; lang: Language }
 export function createDirectory(deps: Dependencies) {
@@ -186,6 +187,8 @@ export function createDirectory(deps: Dependencies) {
         }
         default: fail()
       }
+      if (typeof command.action === "string" && (command.action.startsWith("employee.") || command.action === "department.apply"))
+        deps.onEmployeeChange?.()
       return snapshot(cap)
     }),
   }

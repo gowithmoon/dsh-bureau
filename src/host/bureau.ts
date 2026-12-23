@@ -4,7 +4,10 @@ import type { BureauStorage } from "./bureau-storage.js"
 import type { createDirectory } from "./directory.js"
 import type { createRooms } from "./rooms.js"
 
+import type { MemberAgent } from "./member-access.js"
+
 interface Modules {
+  attachMember?(agent: MemberAgent, employeeId: string): Promise<() => void>
   storage(): Promise<BureauStorage>
   directory(): Promise<ReturnType<typeof createDirectory>>
   rooms(): Promise<ReturnType<typeof createRooms>>
@@ -16,6 +19,7 @@ export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, 
   return {
     async status(): Promise<BureauStatus> { return { ready: await capabilities.storage.ready() } },
     storage: modules?.storage ?? unavailable,
+    attachMember: modules?.attachMember ?? unavailable,
     directory: modules?.directory ?? unavailable,
     rooms: modules?.rooms ?? unavailable,
   }
