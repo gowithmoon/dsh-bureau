@@ -47,6 +47,13 @@ export function coordinatorBindings(storage: () => Promise<BureauStorage>) {
   }, { version: 1, initial: () => [], decode: decodeBindings })
 }
 
+export function coordinatorLabels(storage: () => Promise<BureauStorage>) {
+  const state = async () => (await storage()).state("labels")
+  return createVersionedStore<Partial<Labels>>({
+    get: async () => (await state()).get(), set: async value => (await state()).set(value),
+  }, { version: 1, initial: () => ({}), decode: decodeLabels })
+}
+
 export function createCoordinator(caps: Capabilities) {
   const workspaceName = (workspace: Workspace) => workspace.name || basename(workspace.path) || workspace.path
   async function binding(sessionId: string) {

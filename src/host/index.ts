@@ -3,6 +3,8 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { installCoordinator } from "./coordinator-host.js"
 import { createMemberAttachment, installDirect } from "./direct-host.js"
+import { directBindings } from "./direct.js"
+import { installTaskHost } from "./task-host.js"
 import { coordinatorBindings } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
@@ -24,6 +26,7 @@ interface HostContext {
   inject(deps: ["webServer"], apply: (ctx: WebContext) => void): unknown
   inject(...args: Parameters<Parameters<typeof installCoordinator>[0]["inject"]>): unknown
   inject(...args: Parameters<Parameters<typeof installDirect>[0]["inject"]>): unknown
+  inject(...args: Parameters<Parameters<typeof installTaskHost>[0]["inject"]>): unknown
 }
 type Route = { kind: "exact"; path: string; auth: "required" } & (
   | { resource(): Promise<Response> }
@@ -58,6 +61,9 @@ export function apply(ctx: HostContext): void {
     await handle?.close()
   }, "bureau: versioned storage")
   const member = createMemberAttachment(ctx, storage)
+  const bindings = coordinatorBindings(storage)
+  const directs = directBindings(storage)
+  let task: ReturnType<typeof installTaskHost> | undefined
   const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() {
     try { await storage(); await messages(); return true } catch { return false }
   } } }, { storage, attachMember: member.attach, async directory() {
@@ -81,9 +87,11 @@ export function apply(ctx: HostContext): void {
     if (disposed) throw new Error("Bureau storage closed")
     const db = await messages()
     if (disposed) throw new Error("Bureau storage closed")
-    const bindings = coordinatorBindings(storage)
     return rooms ??= createRooms({ storage: store, directory: people, messages: db, onChange: events.publish,
       isCoordinator: async id => (await bindings.read()).some(item => item.sessionId === id),
+      isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
+      wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
+      onTaskRemoved: id => task?.release(id),
       async workspaces() {
         const registry = ctx.get("workspaceRegistry") as { list(): readonly { path: string; title: string }[] }
         return registry.list().map(({ path, title }) => ({ path, name: title }))
@@ -93,6 +101,7 @@ export function apply(ctx: HostContext): void {
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau)
   installDirect(ctx, bureau.storage, member)
+  task = installTaskHost(ctx, bureau)
 
   ctx.inject(["webServer"], (web) => {
     web.effect(() => web.webServer.register({

@@ -3,8 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { coordinatorPath, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
 import type { createBureau } from "./bureau.js"
 import { installRoomTools } from "./room-tools.js"
-import { CoordinatorError, coordinatorBindings, createCoordinator, decodeLabels } from "./coordinator.js"
-import { createVersionedStore } from "./storage.js"
+import { CoordinatorError, coordinatorBindings, coordinatorLabels, createCoordinator } from "./coordinator.js"
 
 interface Agent {
   id: string
@@ -36,12 +35,8 @@ declare function handlerSignature(req: IncomingMessage, res: ServerResponse, pee
 export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bureau: ReturnType<typeof createBureau>) {
   host.inject(["agents", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const { storage } = bureau
-    const state = (key: string) => ({
-      get: async () => (await storage()).state(key).get(),
-      set: async (value: unknown) => (await storage()).state(key).set(value),
-    })
     const bindings = coordinatorBindings(storage)
-    const labels = createVersionedStore(state("labels"), { version: 1, initial: () => ({}), decode: decodeLabels })
+    const labels = coordinatorLabels(storage)
     const pending = new Set<string>()
     let prompt: string
     const facade = createCoordinator({
