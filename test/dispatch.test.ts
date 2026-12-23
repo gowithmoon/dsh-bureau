@@ -14,7 +14,7 @@ import { installTaskHost } from "../src/host/task-host.js"
 type Host = Parameters<Parameters<typeof installTaskHost>[0]['inject']>[1] extends (host: infer H) => void ? H : never
 type Agent = ReturnType<Host['agents']['list']>[number]
 type Guard = Parameters<Agent['ctx']['tools']['guard']>[0]
-interface Tool { name: string; execute(args: unknown, exec: { agent: Agent }): Promise<string> }
+interface Tool { name: string; execute(args: unknown, exec: { agent: Agent }): Promise<string>; output: { render(args: unknown, value: string): unknown } }
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const undo of cleanup.splice(0).reverse()) undo() })
 
@@ -147,6 +147,9 @@ it("restores task tools with the same member restrictions and routes a report ba
   expect(direct.tools.size).toBe(0)
   const read = task.tools.get("bureau_read_room")!
   const send = task.tools.get("bureau_send_message")!
+  const args = { roomId: room.id, afterSeq: 0 }
+  const value = await read.execute(args, { agent: task.agent })
+  expect(read.output.render(args, value)).toEqual([{ type: "text", text: expect.stringContaining("First dispatch") }])
   expect(JSON.parse(await read.execute({ roomId: room.id }, { agent: task.agent }))).toMatchObject({
     messages: [{ content: mention.content }],
   })

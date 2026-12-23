@@ -16,7 +16,7 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
   function register(name: string, description: string, parameters: object,
     run: (args: Record<string, unknown>, sessionId: string) => Promise<unknown>) {
     disposers.push(agent.ctx.tools.register({ name, description, parameters, host: "independent",
-      output: { schema: { type: "string" }, render: (text: string) => [{ type: "text", text }] },
+      output: { schema: { type: "string" }, render: (_args: unknown, text: string) => [{ type: "text", text }] },
       async execute(raw: unknown, exec?: { agent?: Agent }) {
         try {
           if (exec?.agent !== agent) throw new RoomError("unknown_caller")
