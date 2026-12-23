@@ -2,8 +2,14 @@ import { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
 import type { MessagePage, RoomMessage } from "../shared/rooms.js"
 import { StorageError } from "./storage.js"
+import type { RoomWake } from "./rooms.js"
 
 type Row = Omit<RoomMessage, "mentions"> & { mentions: string }
+type WakeTarget = Pick<RoomWake, "target" | "reason" | "author">
+export type WakeBatch = {
+  id: string; roomId: string; target: string; reason: WakeTarget["reason"]; senderKind: RoomMessage["senderKind"];
+  senderName: string | null; sessionId: string | null; claimed: number
+}
 export function openRoomMessages(path: string) {
   const db = new DatabaseSync(path)
   try {
@@ -19,7 +25,19 @@ export function openRoomMessages(path: string) {
       );
       PRAGMA user_version = 1;
     `)
-    else if (version !== 1) throw new StorageError("storage_incompatible")
+    else if (version !== 1 && version !== 2) throw new StorageError("storage_incompatible")
+    if (version !== 2) db.exec(`
+      CREATE TABLE wakes (
+        id TEXT PRIMARY KEY, room_id TEXT NOT NULL, target TEXT NOT NULL,
+        reason TEXT NOT NULL, sender_kind TEXT NOT NULL, sender_name TEXT,
+        session_id TEXT, claimed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE UNIQUE INDEX pending_wakes ON wakes (room_id, target) WHERE claimed = 0;
+      CREATE UNIQUE INDEX claimed_wakes ON wakes (room_id, target) WHERE claimed = 1;
+      CREATE INDEX wakes_by_session ON wakes (session_id);
+      CREATE INDEX wakes_by_target ON wakes (target);
+      PRAGMA user_version = 2;
+    `)
     db.exec("COMMIT")
     // The room/seq index supplies MAX and keyset pagination. A single statement assigns and inserts the next seq atomically.
     const insert = db.prepare(`INSERT INTO messages
@@ -29,12 +47,50 @@ export function openRoomMessages(path: string) {
       kind, content, mentions, created_at createdAt FROM messages WHERE room_id = ?`
     const older = db.prepare(`${select} AND seq < ? ORDER BY seq DESC LIMIT ?`)
     const newer = db.prepare(`${select} AND seq > ? ORDER BY seq ASC LIMIT ?`)
+    const enqueue = db.prepare(`INSERT INTO wakes (id, room_id, target, reason, sender_kind, sender_name)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (room_id, target) WHERE claimed = 0 DO UPDATE SET
+      reason = excluded.reason, sender_kind = excluded.sender_kind, sender_name = excluded.sender_name`)
+    const next = db.prepare(`SELECT id, room_id roomId, target, reason, sender_kind senderKind, sender_name senderName,
+      session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
+    const all = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes")
+    const forSession = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes WHERE session_id = ?")
+    const bind = db.prepare("UPDATE wakes SET session_id = ? WHERE room_id = ? AND target = ? AND claimed = 0")
+    const claim = db.prepare("UPDATE wakes SET claimed = 1 WHERE id = ? AND session_id IS NOT NULL")
+    const acknowledge = db.prepare("DELETE FROM wakes WHERE id = ?")
+    const cancel = db.prepare("DELETE FROM wakes WHERE room_id = ? AND target = ?")
+    const cancelEmployee = db.prepare("DELETE FROM wakes WHERE target = ?")
     return {
-      append(roomId: string, message: Omit<RoomMessage, "seq" | "id" | "createdAt">) {
+      append(roomId: string, message: Omit<RoomMessage, "seq" | "id" | "createdAt">, targets: readonly WakeTarget[] = []) {
         const messageId = randomUUID()
-        const { seq } = insert.get(messageId, roomId, roomId, message.senderKind, message.senderEmployeeId ?? null,
-          message.senderName ?? null, message.kind, message.content, JSON.stringify(message.mentions), Date.now()) as { seq: number }
-        return { messageId, seq }
+        db.exec("BEGIN IMMEDIATE")
+        try {
+          const { seq } = insert.get(messageId, roomId, roomId, message.senderKind, message.senderEmployeeId ?? null,
+            message.senderName ?? null, message.kind, message.content, JSON.stringify(message.mentions), Date.now()) as { seq: number }
+          let wakeFailed = false
+          if (targets.length) {
+            db.exec("SAVEPOINT wake_enqueue")
+            try {
+              for (const { target, reason, author } of targets)
+                enqueue.run(randomUUID(), roomId, target, reason, author.senderKind, author.senderName ?? null)
+            } catch (error) {
+              db.exec("ROLLBACK TO wake_enqueue")
+              wakeFailed = true
+              console.error("Bureau could not queue room wake", { roomId, messageId }, error)
+            }
+            db.exec("RELEASE wake_enqueue")
+          }
+          db.exec("COMMIT")
+          return { messageId, seq, wakeFailed }
+        } catch (error) { db.exec("ROLLBACK"); throw error }
+      },
+      wakes: {
+        next: (roomId: string, target: string) => next.get(roomId, target) as WakeBatch | undefined,
+        list: (sessionId?: string) => (sessionId === undefined ? all.all() : forSession.all(sessionId)) as Pick<WakeBatch, "roomId" | "target">[],
+        bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target) },
+        claim: (id: string) => { claim.run(id) },
+        acknowledge: (id: string) => { acknowledge.run(id) },
+        cancel: (roomId: string, target: string) => { cancel.run(roomId, target) },
+        cancelEmployee: (id: string) => { cancelEmployee.run(id) },
       },
       page(roomId: string, direction: "before" | "after", seq: number, limit: number): MessagePage {
         const rows = (direction === "before" ? older : newer).all(roomId, seq, limit + 1) as unknown as Row[]

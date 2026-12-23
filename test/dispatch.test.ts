@@ -22,7 +22,9 @@ function nativeAgent(id: string, cwd: string) {
   const tools = new Map<string, Tool>()
   const guards = new Set<Guard>()
   const sections = new Set<string>()
-  const agent: Agent & { status: "idle" | "running" } = { id, status: "idle", session: { header: { id, cwd } }, followup: vi.fn(), ctx: {
+  const events: Awaited<ReturnType<Agent["session"]["readEvents"]>>[number][] = []
+  const agent: Agent & { status: "idle" | "running" } = { id, status: "idle", session: { header: { id, cwd }, async readEvents() { return events } },
+    followup: vi.fn(message => { events.push({ type: "agent/inbox/spliced", data: { inserted: [message] } }) }), ctx: {
     tools: {
       register(options) { const tool = options as Tool; tools.set(tool.name, tool); return () => { tools.delete(tool.name) } },
       getAll: () => [], restrict: () => () => {},
@@ -39,7 +41,7 @@ function nativeAgent(id: string, cwd: string) {
 async function fixture() {
   const temp = mkdtempSync(join(tmpdir(), "bureau-dispatch-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
-  const messages = openRoomMessages(join(temp, "messages.db"))
+  let messages = openRoomMessages(join(temp, "messages.db"))
   cleanup.push(() => messages.close())
   const state = memoryBureauStorage()
   const storage = async () => state
@@ -50,7 +52,11 @@ async function fixture() {
   const owner = nativeAgent("owner", "/one")
   const direct = nativeAgent("direct", "/one")
   const agents = new Map([["owner", owner], ["direct", direct]])
-  const listeners: Partial<Record<"agent/created" | "agent/disposed", (event: { agent: Agent }) => void | Promise<undefined>>> = {}
+  const listeners: {
+    "agent/created"?: (event: { agent: Agent }) => void | Promise<undefined>
+    "agent/disposed"?: (event: { agent: Agent }) => void | Promise<undefined>
+    "agent/status"?: (event: { agent: Agent; status: Agent["status"] }) => void
+  } = {}
   const member = createMemberAttachment({ effect: acquire => cleanup.push(acquire()), get: () => undefined }, storage)
   const create = vi.fn<Host["sessionController"]["create"]>(async ({ workspaceId, sessionId }) => {
     const item = nativeAgent(sessionId, workspaces.find(workspace => workspace.id === workspaceId)!.path)
@@ -62,31 +68,43 @@ async function fixture() {
     const item = agents.get(id)
     return item ? { agent: item.agent } : { error: new Error("not found") }
   })
+  let disposeTask: () => void
+  const flush = vi.fn<Host["sessions"]["flush"]>(async () => true)
   const host: Host = {
-    inject: (_deps, apply) => apply(host), effect: acquire => cleanup.push(acquire()),
+    inject: (_deps, apply) => apply(host), effect: acquire => { disposeTask = acquire(); cleanup.push(() => disposeTask()) },
     on: (event, callback) => { Object.assign(listeners, { [event]: callback }) },
     agents: { list: () => [...agents.values()].map(item => item.agent) },
+    sessions: { flush },
     sessionController: { create, resolveAgent: resolve }, workspaceRegistry: { list: () => workspaces },
   }
   const directory = createDirectory({ storage: state, skills: { list: async () => [] }, mcp: { list: async () => [] },
     onEmployeeDelete: async id => rooms.removeEmployee(id) })
-  const rooms = createRooms({ storage: state, directory, messages,
+  const makeRooms = () => createRooms({ storage: state, directory, messages,
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
     isDirect: async id => id === "direct", workspaces: async () => workspaces.map(({ id, path }) => ({ name: id, path })),
     wake: request => task.wake(request), onTaskRemoved: id => task.release(id),
   })
+  let rooms = makeRooms()
   const bureau = createBureau({ storage: { ready: async () => true } }, {
     storage, attachMember: member.attach, directory: async () => directory, rooms: async () => rooms,
   })
-  const task = installTaskHost(host, bureau)
+  let task = installTaskHost(host, bureau)
   const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners,
+  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush,
+    restart() {
+      disposeTask()
+      messages.close()
+      messages = openRoomMessages(join(temp, "messages.db"))
+      rooms = makeRooms()
+      task = installTaskHost(host, bureau)
+      return rooms
+    },
     idle(agent: ReturnType<typeof nativeAgent>["agent"]) {
       agent.status = "idle"
-      ;(listeners as { "agent/status"?: (event: { agent: Agent; status: string }) => void })["agent/status"]?.({ agent, status: "idle" })
+      listeners["agent/status"]?.({ agent, status: "idle" })
     },
   }
 }
@@ -172,4 +190,33 @@ it("merges three busy mentions and lets the next turn read every unread message"
   idle(agent)
   await vi.waitFor(() => expect(agent.followup).toHaveBeenCalledTimes(2))
   expect((await rooms.readRoom(id, room.id, {})).messages.map(m => m.content)).toEqual(["one", "two", "three"])
+})
+
+it("recovers an unloaded task from its binding without replaying its confirmed wake", async () => {
+  const { rooms, room, employeeId, agents, create, resolve, restart } = await fixture()
+  const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
+  await ping("already confirmed")
+  const id = create.mock.calls[0]![0].sessionId
+  const { agent } = agents.get(id)!
+  await rooms.readRoom(id, room.id, {})
+  agent.status = "running"
+  await ping("still pending")
+  expect(agent.followup).toHaveBeenCalledTimes(1)
+  agents.delete(id)
+  const cold = nativeAgent(id, "/one")
+  resolve.mockImplementationOnce(async requested => {
+    expect(requested).toBe(id)
+    agents.set(id, cold)
+    return { agent: cold.agent }
+  })
+  const reopened = restart()
+  await vi.waitFor(() => expect(cold.agent.followup).toHaveBeenCalledTimes(1))
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(cold.tools.has("bureau_read_room")).toBe(true)
+  expect((await reopened.readRoom(id, room.id, {})).messages.map(m => m.content)).toEqual(["still pending"])
+  resolve.mockClear()
+  restart()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  expect(resolve).not.toHaveBeenCalled()
+  expect(cold.agent.followup).toHaveBeenCalledTimes(1)
 })

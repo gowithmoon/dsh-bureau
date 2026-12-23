@@ -8,16 +8,23 @@ import type { RoomWake, WakeWarning } from "./rooms.js"
 
 type Bureau = ReturnType<typeof createBureau>
 interface SessionAgent extends MemberAgent {
-  session: { header: { id: string; cwd?: string } }
+  session: { header: { id: string; cwd?: string }; readEvents(): Promise<readonly NativeEvent[]> }
   readonly status: "idle" | "running"
   ctx: MemberAgent["ctx"] & { tools: { register(options: object): () => void } }
   followup(message: { id: string; role: "user"; source: { kind: "user" }; content: { type: "text"; text: string }[] }): void
+}
+interface NativeEvent { type: string; data: unknown }
+function hasWakeReceipt(events: readonly NativeEvent[], id: string) {
+  return events.some(event => event.type === "agent/inbox/spliced" &&
+    (event.data as { inserted: { id: string }[] }).inserted.some(item => item.id === id))
 }
 interface TaskContext {
   inject(deps: string[], apply: (ctx: TaskContext) => void): unknown
   effect(acquire: () => () => void, label: string): unknown
   on(event: "agent/created" | "agent/disposed", callback: (event: { agent: SessionAgent }) => void | Promise<undefined>): unknown
   on(event: "agent/status", callback: (event: { agent: SessionAgent; status: SessionAgent["status"] }) => void): unknown
+  on(event: "session/event", callback: (session: SessionAgent["session"], event: NativeEvent) => void): unknown
+  sessions: { flush(session: SessionAgent["session"]): Promise<boolean> }
   agents: { list(): readonly SessionAgent[] }
   sessionController: {
     create(input: { workspaceId: string; sessionId: string }): Promise<{ sessionId: string; agentPreset?: string }>
@@ -28,16 +35,16 @@ interface TaskContext {
 
 export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau) {
   type Result = WakeWarning | "skipped" | undefined
-  let deliver: ((request: RoomWake) => Promise<Result>) | undefined
+  let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
-  host.inject(["agents", "sessionController", "workspaceRegistry"], ctx => {
+  host.inject(["agents", "sessions", "sessionController", "workspaceRegistry"], ctx => {
     const coordinators = coordinatorBindings(bureau.storage)
     const labels = coordinatorLabels(bureau.storage)
     const opening = new Map<string, Promise<string>>()
     const attaching = new Map<SessionAgent, Promise<boolean>>()
     const attached = new Map<SessionAgent, () => void>()
     const unavailable = new WeakSet<SessionAgent>()
-    const waiting = new Map<string, Map<string, RoomWake>>()
+    const draining = new Map<string, Promise<Result>>()
     let live = true
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
@@ -92,14 +99,18 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       return task
     }
 
-    deliver = async ({ room, target, reason, author }) => {
+    async function drain(roomId: string, target: string): Promise<Result> {
       const rooms = await bureau.rooms()
+      const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
-      if (!await rooms.canDispatch(room.id, employeeId)) return "skipped"
+      if (!live) return "session_unavailable"
+      if (!wakes.next(roomId, target)) return
+      if (!await rooms.canDispatch(roomId, employeeId)) { wakes.cancel(roomId, target); return "skipped" }
+      const { room } = await rooms.details(roomId)
       let agent: SessionAgent
+      let sessionId = room.ownerSessionId
       try {
         if (!live) return "session_unavailable"
-        let sessionId = room.ownerSessionId
         if (employeeId !== undefined) sessionId = await openTask(rooms, room.id, employeeId, room.workspacePath)
         else if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) return "session_unavailable"
         const resolved = await ctx.sessionController.resolveAgent(sessionId)
@@ -109,46 +120,77 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       } catch {
         return await rooms.canDispatch(room.id, employeeId) ? "session_unavailable" : "skipped"
       }
-      const names = { ...defaultLabels.zh, ...await labels.read() }
-      const sender = author.senderName ?? (author.senderKind === "coordinator" ? names.coordinator : "用户")
-      const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息" }[reason]
-      const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
-      if (!await rooms.canDispatch(room.id, employeeId)) return "skipped"
-      if (!live || unavailable.has(agent)) return "session_unavailable"
-      if (agent.status === "running") {
-        const pending = waiting.get(agent.id) ?? new Map<string, RoomWake>()
-        pending.set(room.id, { room, target, reason, author })
-        waiting.set(agent.id, pending)
-        return
+      while (live) {
+        const names = { ...defaultLabels.zh, ...await labels.read() }
+        if (!await rooms.canDispatch(roomId, employeeId)) {
+          if (live) wakes.cancel(roomId, target)
+          return "skipped"
+        }
+        if (!live || unavailable.has(agent)) return "session_unavailable"
+        wakes.bind(roomId, target, sessionId)
+        const batch = wakes.next(roomId, target)
+        if (!batch) return
+        if (batch.sessionId !== sessionId) return "session_unavailable"
+        // A crash after followup may leave the claim in Bureau. The native
+        // append-only inbox receipt survives both consumption and restart.
+        const received = batch.claimed && hasWakeReceipt(await agent.session.readEvents(), batch.id)
+        if (!live || unavailable.has(agent)) return "session_unavailable"
+        if (!received) {
+          if (agent.status === "running") return
+          const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
+          const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息" }[batch.reason]
+          const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
+          wakes.claim(batch.id)
+          agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+        }
+        if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
+        if (live) wakes.acknowledge(batch.id)
       }
-      agent.followup({ id: randomUUID(), role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+      return "session_unavailable"
+    }
+    deliver = (roomId, target) => {
+      const key = JSON.stringify([roomId, target])
+      const pending = draining.get(key)
+      if (pending) return pending
+      const work = drain(roomId, target).catch(error => {
+        if (live) console.error("Bureau wake_failed", { roomId, target }, error)
+        return "wake_failed" as const
+      }).then(result => {
+        if (live && result === "session_unavailable") console.warn("Bureau session_unavailable", { roomId, target })
+        return result
+      }).finally(() => { draining.delete(key) })
+      draining.set(key, work)
+      return work
+    }
+    async function recover(sessionId?: string) {
+      if (!live) return
+      const { wakes } = await bureau.rooms()
+      if (!live) return
+      await Promise.all(wakes.list(sessionId).map(({ roomId, target }) => deliver?.(roomId, target)))
     }
 
     ctx.on("agent/created", async ({ agent }) => { await attach(agent); return undefined })
     ctx.on("agent/disposed", ({ agent }) => { detach(agent) })
-    ctx.on("agent/status", ({ agent, status }) => {
-      if (status !== "idle") return
-      const pending = waiting.get(agent.id)
-      if (!pending) return
-      waiting.delete(agent.id)
-      for (const request of pending.values()) void deliver?.(request).then(result => {
-        if (result && result !== "skipped") console.warn("Bureau deferred wake failed", result, request.room.id, request.target)
-      }).catch(error => console.error("Bureau deferred wake failed", error))
-    })
+    const recoverSoon = (sessionId: string) => {
+      void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
+    }
+    // The turn boundary itself may precede driver quiescence; idle is the final gate.
+    ctx.on("session/event", (session, event) => { if (event.type === "turn/end") recoverSoon(session.header.id) })
+    ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") recoverSoon(agent.id) })
     ctx.effect(() => {
       void bureau.rooms().then(rooms => rooms.pruneTaskSessions()).then(() => Promise.all(ctx.agents.list().map(attach)))
+        .then(() => recover())
         .catch(error => { if (live) console.error("Bureau could not restore task session scopes", error) })
       return () => {
         live = false
         deliver = undefined
         releaseSession = undefined
-        waiting.clear()
         for (const agent of attached.keys()) detach(agent)
       }
     }, "bureau: task session lifecycle")
   })
   return {
-    wake: (request: RoomWake): Promise<Result> => deliver?.(request) ?? Promise.resolve("session_unavailable"),
+    wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
     release: (id: string) => releaseSession?.(id),
   }
 }

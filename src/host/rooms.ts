@@ -198,24 +198,25 @@ export function createRooms(deps: Dependencies) {
       (kind !== "text" && !(kind === "report" && author.senderKind === "employee"))) throw new RoomError("invalid_input")
     const mentions = ids(input.mentions, true)
     if (mentions.some(id => id !== "coordinator" && !room.participantIds.includes(id))) throw new RoomError("invalid_input")
-    const saved = deps.messages.append(room.id, { content, mentions, kind, ...author })
-    deps.onChange?.(room.id)
     const targets = new Map<string, RoomWake["reason"]>(mentions.map(id => [id, "mention"]))
     if (kind === "report") targets.set("coordinator", "report")
     if (author.senderKind === "user" && !mentions.length) targets.set("coordinator", "user")
     targets.delete(author.senderKind === "coordinator" ? "coordinator" : author.senderEmployeeId ?? "")
-    return { saved, requests: [...targets].flatMap(([target, reason]): RoomWake[] => {
+    const requests = [...targets].flatMap(([target, reason]): RoomWake[] => {
       if (target !== "coordinator" && employees.get(target)?.disabled !== false) return []
       return [{ room, target, reason, author: { senderKind: author.senderKind, senderName: author.senderName } }]
-    }) }
+    })
+    const { wakeFailed, ...saved } = deps.messages.append(room.id, { content, mentions, kind, ...author }, deps.wake ? requests : [])
+    deps.onChange?.(room.id)
+    return { saved, requests, wakeFailed }
   }
-  async function notify({ saved, requests }: ReturnType<typeof post>) {
+  async function notify({ saved, requests, wakeFailed }: ReturnType<typeof post>) {
     const notified: string[] = []
     const warnings: { target: string; code: WakeWarning }[] = []
     const wake = deps.wake
     if (wake) {
       const outcomes = await Promise.all(requests.map(async request => {
-        try { return await wake(request) } catch { return "wake_failed" as const }
+        try { return wakeFailed ? "wake_failed" as const : await wake(request) } catch { return "wake_failed" as const }
       }))
       requests.forEach(({ target }, index) => {
         const code = outcomes[index]
@@ -226,6 +227,7 @@ export function createRooms(deps: Dependencies) {
     return { ...saved, notified, ...(warnings.length && { warnings }) }
   }
   return {
+    wakes: deps.messages.wakes,
     taskSession: (sessionId: string) => membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId))),
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
@@ -330,6 +332,7 @@ export function createRooms(deps: Dependencies) {
       return next
     }),
     removeEmployee: (employeeId: string) => run(async () => {
+      deps.messages.wakes.cancelEmployee(employeeId)
       for (const session of taskRecords()) if (session.employeeId === employeeId) await dropTask(session)
       for (const room of records()) if (room.participantIds.includes(employeeId)) {
         await table.put(room.id, { ...room, participantIds: room.participantIds.filter(id => id !== employeeId), updatedAt: Date.now() })
