@@ -1,11 +1,19 @@
 import type { BureauCapabilities } from "./capabilities.js"
 import type { BureauStatus } from "../shared/status.js"
+import type { BureauStorage } from "./bureau-storage.js"
+import type { createDirectory } from "./directory.js"
 
-/** Entry point for Bureau operations; callers never access Host capabilities directly. */
-export function createBureau(capabilities: Pick<BureauCapabilities, "storage">) {
+interface Modules {
+  storage(): Promise<BureauStorage>
+  directory(): Promise<ReturnType<typeof createDirectory>>
+}
+
+/** Operations shared by the authenticated Web API and future Bureau tools. */
+export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, modules?: Modules) {
+  const unavailable = async (): Promise<never> => { throw new Error("Bureau storage unavailable") }
   return {
-    async status(): Promise<BureauStatus> {
-      return { ready: await capabilities.storage.ready() }
-    },
+    async status(): Promise<BureauStatus> { return { ready: await capabilities.storage.ready() } },
+    storage: modules?.storage ?? unavailable,
+    directory: modules?.directory ?? unavailable,
   }
 }
