@@ -119,6 +119,7 @@ it("creates one native task session per room and employee, including simultaneou
   expect(create.mock.calls.map(([input]) => input.workspaceId)).toEqual(["one", "two"])
   const [task, another] = create.mock.calls.map(([{ sessionId }]) => agents.get(sessionId)!)
   expect(task!.agent.id).not.toBe(another!.agent.id)
+  expect(task!.agent.followup).toHaveBeenCalledTimes(1)
   expect(task!.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [
     { type: "text", text: expect.stringContaining("项目区「Release」点名了你") },
   ] }))

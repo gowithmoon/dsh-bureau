@@ -132,8 +132,12 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         if (!batch) return
         if (batch.sessionId !== sessionId) return "session_unavailable"
         // A crash after followup may leave the claim in Bureau. The native
-        // append-only inbox receipt survives both consumption and restart.
+         // append-only inbox receipt survives both consumption and restart.
         const received = batch.claimed && hasWakeReceipt(await agent.session.readEvents(), batch.id)
+        if (batch.claimed && !received && !await rooms.canDispatch(roomId, employeeId)) {
+          if (live) wakes.cancel(roomId, target)
+          return "skipped"
+        }
         if (!live || unavailable.has(agent)) return "session_unavailable"
         if (!received) {
           if (agent.status === "running") return
