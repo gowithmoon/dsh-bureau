@@ -1,22 +1,42 @@
 import * as React from "react"
 import en from "../../locale/en.json" with { type: "json" }
 import zh from "../../locale/zh.json" with { type: "json" }
-import { statusPath } from "../shared/status.js"
+import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
+import { DepartmentPanel, EmployeePanel } from "./directory.js"
+import { ConversationPanel, coordinatorRequest, SettingsPanel, type Translate } from "./coordinator.js"
 
 const id = "bureau"
 const h = React.createElement
 const sections = ["conversation", "room", "employee", "department", "settings"] as const
-type Translate = (key: keyof typeof en.panel) => string
-type Dispose = () => void
+const style = `
+.bureau {height:100%;overflow:auto;padding:24px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
+.bureau nav {display:flex;gap:8px;overflow-x:auto;padding:4px 2px 12px;border-bottom:1px solid var(--dsw-alias-border-l2)}
+.bureau nav button {flex:none;white-space:nowrap}
+.bureau button,.bureau input,.bureau select {font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:6px 12px}
+.bureau button[aria-pressed=true] {font-weight:700;border-color:currentColor}
+.bureau button:disabled {opacity:.55}
+.bureau label input,.bureau label select {display:block;margin:4px 0 10px;max-width:100%}
+.bureau-labels {display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:8px;max-width:42rem;margin-bottom:8px}
+.bureau form button + button {margin-inline-start:8px}
+.bureau-conversations {list-style:none;padding:0;max-width:52rem}
+.bureau-conversations li {padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2)}
+.bureau-detail {margin-top:6px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+`
+
+interface LocaleSnapshot { active: string; locales: readonly { id: string; fallback?: string }[] }
 interface ClientContext {
-  effect(acquire: () => Dispose, label: string): unknown
+  effect(acquire: () => () => void, label: string): unknown
   locale: {
-    register(ns: string, messages: Record<"en" | "zh", typeof en.panel>): Dispose
+    register(ns: string, messages: Record<"en" | "zh", typeof en.panel>): () => void
+    subscribe(fn: () => void): () => void
+    getSnapshot(): LocaleSnapshot
     bind(ns: string): Translate
   }
+  sessions: { refresh(): Promise<void> }
+  uiWorkspace: { openSession(sessionId: string): void }
   slots: {
-    inject(name: string, register: () => Dispose): Dispose
-    register<T>(options: { name: string; id?: string; key?: string; locale?: string; label?: () => string }, view: React.ComponentType<T>): Dispose
+    inject(name: string, register: () => () => void): () => void
+    register<T>(options: { name: string; id?: string; key?: string; locale?: string; label?: () => string }, view: React.ComponentType<T>): () => void
   }
 }
 
@@ -26,54 +46,55 @@ function Icon({ size }: { size: number }) {
       fill: "none", stroke: "currentColor", strokeWidth: 2.4, strokeLinecap: "round", strokeLinejoin: "round" }))
 }
 
-function Page({ t }: { t: Translate }) {
-  const [state, setState] = React.useState<"loading" | "ready" | "unavailable">("loading")
-  const [attempt, retry] = React.useReducer((n: number) => n + 1, 0)
+function Page({ ctx, t }: { ctx: ClientContext; t: Translate }) {
+  const [section, select] = React.useState<typeof sections[number]>("conversation")
+  const [snapshot, setSnapshot] = React.useState<CoordinatorSnapshot>()
+  const [failed, setFailed] = React.useState(false)
+  const [attempt, refresh] = React.useReducer((x: number) => x + 1, 0)
+  const locale = React.useSyncExternalStore(fn => ctx.locale.subscribe(fn), () => ctx.locale.getSnapshot())
+  const language = locale.active
+  let base = language
+  while (base !== "zh" && base !== "en") base = locale.locales.find(item => item.id === base)?.fallback ?? "en"
+  const defaults = defaultLabels[base]
+  const labels = { ...defaults, ...snapshot?.labels }
   React.useEffect(() => {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 5_000)
-    let mounted = true
-    setState("loading")
-    void fetch(new URL(statusPath, document.baseURI), {
-      credentials: "same-origin", cache: "no-store", signal: controller.signal,
-    }).then(async (response) => {
-      const ready = response.ok && (await response.json())?.ready === true
-      if (mounted) setState(ready ? "ready" : "unavailable")
-    }).catch(() => {
-      if (mounted) setState("unavailable")
-    }).finally(() => clearTimeout(timeout))
-    return () => {
-      mounted = false
-      clearTimeout(timeout)
-      controller.abort()
-    }
+    setFailed(false)
+    void coordinatorRequest<CoordinatorSnapshot>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
+      .then(value => { if (!controller.signal.aborted) setSnapshot(value) })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    return () => controller.abort()
   }, [attempt])
-
-  return h("section", { style: { height: "100%", overflow: "auto", padding: "24px",
-    background: "var(--dsw-alias-bg-base)", color: "var(--dsw-alias-label-primary)", font: "inherit" } },
-    h("h1", null, t("title")),
-    h("p", { role: "status", style: { color: "var(--dsw-alias-label-secondary)" } },
-      t(state === "ready" ? "placeholder" : state)),
-    (state === "unavailable" || (state === "loading" && attempt > 0)) && h("button", {
-      type: "button", "aria-disabled": state === "loading",
-      onClick: () => { if (state === "unavailable") retry() }, style: {
-      font: "inherit", padding: "6px 12px", borderRadius: "6px",
-      color: "var(--dsw-alias-label-primary)", background: "var(--dsw-alias-bg-layer-2)",
-      border: "1px solid var(--dsw-alias-border-l2)",
-    } }, t("retry")),
-    state === "ready" && h("ul", { style: { listStyle: "none", padding: 0, maxWidth: "44rem" } },
-      sections.map(key => h("li", { key, style: { padding: "12px 0",
-        borderBottom: "1px solid var(--dsw-alias-border-l2)" } }, t(key)))))
+  function updateLabels(value: Partial<Labels>) {
+    setSnapshot(previous => previous && { ...previous, labels: value })
+    refresh()
+  }
+  return h("section", { className: "bureau" }, h("style", null, style), h("h1", null, t("title")),
+    h("nav", { "aria-label": t("sections") }, sections.map(key => h("button", { key, type: "button",
+      "aria-pressed": section === key, onClick: () => { select(key); refresh() } },
+      key === "room" || key === "employee" || key === "department" ? labels[key] : t(key)))),
+    failed && h("div", { role: "alert" }, t("unavailable"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
+    !snapshot && !failed && h("p", { role: "status" }, t("loading")),
+    snapshot && (section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh,
+      open: async (sessionId, signal) => {
+        try {
+          await ctx.sessions.refresh()
+          if (!signal.aborted) ctx.uiWorkspace.openSession(sessionId)
+        } catch { throw new Error("open_failed") }
+      } })
+      : section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, setLabels: updateLabels, t })
+      : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base })
+      : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
+      : h("p", null, t("placeholder"))))
 }
 
-export const inject = ["slots", "locale"]
+export const inject = ["slots", "locale", "uiWorkspace", "sessions"]
 
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(id, { en: en.panel, zh: zh.panel }), "bureau: dictionaries")
   const t = ctx.locale.bind(id)
-  ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({
-    name: "main", key: id, locale: id,
-  }, Page)), "bureau: main page")
+  ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: id, locale: id },
+    () => h(Page, { ctx, t }))), "bureau: main page")
   ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
     name: "sidebar.panellist", id, locale: id, label: () => t("title"),
   }, Icon)), "bureau: sidebar entry")

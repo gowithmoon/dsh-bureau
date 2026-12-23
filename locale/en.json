@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bureau",
-    "description": "Open Bureau from the sidebar to see its five sections. Team features are not available yet."
+    "description": "Start coordinator conversations and manage your team in Bureau."
   },
   "panel": {
     "title": "Bureau",
@@ -13,6 +13,31 @@
     "placeholder": "These sections are not available yet.",
     "loading": "Checking whether Bureau is ready…",
     "unavailable": "Bureau is not ready. Try again, or check its status in Plugins if the problem persists.",
-    "retry": "Retry"
+    "retry": "Retry",
+    "newConversation": "New conversation",
+    "chooseWorkspace": "Choose a workspace",
+    "choosePlaceholder": "Select a workspace",
+    "noWorkspaces": "Add a workspace in DSH first.",
+    "noConversations": "No conversations yet.",
+    "conversationWith": "Conversations with {name}",
+    "roomCount": "{name}: {count}",
+    "failed": "Bureau could not complete the request.",
+    "invalidWorkspace": "This directory is no longer registered in DSH.",
+    "openFailed": "DSH could not open this conversation.",
+    "sessionNotFound": "This conversation no longer exists.",
+    "nameInvalid": "Enter a non-empty label of at most 40 characters.",
+    "labelTitle": "Display labels",
+    "labelHelp": "Label changes apply to the next turn, including in existing conversations.",
+    "save": "Save",
+    "reset": "Restore defaults",
+    "saved": "Labels saved.",
+    "labelCoordinator": "Coordinator",
+    "labelEmployee": "Employee",
+    "labelDepartment": "Department",
+    "labelRoom": "Task room",
+    "labelDirect": "Direct session",
+    "labelProgress": "Progress card",
+    "labelReport": "Report",
+    "sections": "Bureau sections"
   }
 }

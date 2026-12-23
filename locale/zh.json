@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bureau",
-    "description": "从侧栏打开 Bureau 可查看五个栏目；团队协作功能尚未开放。"
+    "description": "在 Bureau 开启协调者对话并管理团队。"
   },
   "panel": {
     "title": "Bureau",
@@ -13,6 +13,31 @@
     "placeholder": "这些栏目尚未开放。",
     "loading": "正在检查 Bureau 是否就绪…",
     "unavailable": "Bureau 尚未就绪。请重试；如果问题持续，请在插件管理中检查状态。",
-    "retry": "重试"
+    "retry": "重试",
+    "newConversation": "新建对话",
+    "chooseWorkspace": "选择工作区",
+    "choosePlaceholder": "请选择工作区",
+    "noWorkspaces": "请先在 DSH 中添加工作区。",
+    "noConversations": "还没有对话。",
+    "conversationWith": "与{name}对话",
+    "roomCount": "{name}：{count}",
+    "failed": "Bureau 未能完成请求。",
+    "invalidWorkspace": "此目录已不在 DSH 的工作区列表中。",
+    "openFailed": "DSH 无法打开此对话。",
+    "sessionNotFound": "此对话已不存在。",
+    "nameInvalid": "请输入不超过 40 个字符的非空叫法。",
+    "labelTitle": "叫法",
+    "labelHelp": "修改后，从下一回合起生效，包括已有对话。",
+    "save": "保存",
+    "reset": "恢复默认",
+    "saved": "叫法已保存。",
+    "labelCoordinator": "协调者",
+    "labelEmployee": "成员",
+    "labelDepartment": "部门",
+    "labelRoom": "任务群",
+    "labelDirect": "直聊",
+    "labelProgress": "进度卡",
+    "labelReport": "汇报",
+    "sections": "Bureau 栏目"
   }
 }

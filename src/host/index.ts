@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { installCoordinator } from "./coordinator-host.js"
 import { createBureau } from "./bureau.js"
 import { openBureauStorage, type BureauStorageDomain } from "./bureau-storage.js"
 import { createDirectory } from "./directory.js"
@@ -11,6 +12,7 @@ interface HostContext {
   provide(name: "bureau", value: ReturnType<typeof createBureau>): unknown
   get(name: "storageDomain" | "skills" | "mcpManager"): unknown
   inject(deps: ["webServer"], apply: (ctx: WebContext) => void): unknown
+  inject(...args: Parameters<Parameters<typeof installCoordinator>[0]["inject"]>): unknown
 }
 type Route = { kind: "exact"; path: string; auth: "required" } & (
   | { resource(): Promise<Response> }
@@ -50,6 +52,7 @@ export function apply(ctx: HostContext): void {
     })
   } })
   ctx.provide("bureau", bureau)
+  installCoordinator(ctx, bureau.storage)
 
   ctx.inject(["webServer"], (web) => {
     web.effect(() => web.webServer.register({
