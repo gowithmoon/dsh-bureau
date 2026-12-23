@@ -69,6 +69,12 @@ function Page({ ctx, t }: { ctx: ClientContext; t: Translate }) {
     setSnapshot(previous => previous && { ...previous, labels: value })
     refresh()
   }
+  async function openNativeSession(sessionId: string, signal: AbortSignal) {
+    try {
+      await ctx.sessions.refresh()
+      if (!signal.aborted) ctx.uiWorkspace.openSession(sessionId)
+    } catch { throw new Error("open_failed") }
+  }
   return h("section", { className: "bureau" }, h("style", null, style), h("h1", null, t("title")),
     h("nav", { "aria-label": t("sections") }, sections.map(key => h("button", { key, type: "button",
       "aria-pressed": section === key, onClick: () => { select(key); refresh() } },
@@ -76,14 +82,9 @@ function Page({ ctx, t }: { ctx: ClientContext; t: Translate }) {
     failed && h("div", { role: "alert" }, t("unavailable"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
     !snapshot && !failed && h("p", { role: "status" }, t("loading")),
     snapshot && (section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh,
-      open: async (sessionId, signal) => {
-        try {
-          await ctx.sessions.refresh()
-          if (!signal.aborted) ctx.uiWorkspace.openSession(sessionId)
-        } catch { throw new Error("open_failed") }
-      } })
+      open: openNativeSession })
       : section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, setLabels: updateLabels, t })
-      : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base })
+      : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
       : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
       : h("p", null, t("placeholder"))))
 }

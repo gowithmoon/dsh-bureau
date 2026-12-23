@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { installCoordinator } from "./coordinator-host.js"
+import { createMemberAttachment, installDirect } from "./direct-host.js"
 import { createBureau } from "./bureau.js"
 import { openBureauStorage, type BureauStorageDomain } from "./bureau-storage.js"
 import { createDirectory } from "./directory.js"
@@ -13,6 +14,7 @@ interface HostContext {
   get(name: "storageDomain" | "skills" | "mcpManager"): unknown
   inject(deps: ["webServer"], apply: (ctx: WebContext) => void): unknown
   inject(...args: Parameters<Parameters<typeof installCoordinator>[0]["inject"]>): unknown
+  inject(...args: Parameters<Parameters<typeof installDirect>[0]["inject"]>): unknown
 }
 type Route = { kind: "exact"; path: string; auth: "required" } & (
   | { resource(): Promise<Response> }
@@ -35,12 +37,14 @@ export function apply(ctx: HostContext): void {
     const handle = await opened?.catch(() => undefined)
     await handle?.close()
   }, "bureau: versioned storage")
+  const member = createMemberAttachment(ctx, storage)
   const bureau = createBureau({ storage: { async ready() {
     try { await storage(); return true } catch { return false }
-  } } }, { storage, async directory() {
+  } } }, { storage, attachMember: member.attach, async directory() {
     const store = await storage()
     return directory ??= createDirectory({
       storage: store,
+      onEmployeeChange: member.refresh,
       skills: { async list() {
         const registry = ctx.get("skills") as { list(): Promise<{ name: string }[]> }
         return (await registry.list()).map(s => s.name)
@@ -53,6 +57,7 @@ export function apply(ctx: HostContext): void {
   } })
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau.storage)
+  installDirect(ctx, bureau.storage, member)
 
   ctx.inject(["webServer"], (web) => {
     web.effect(() => web.webServer.register({
