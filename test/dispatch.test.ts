@@ -22,7 +22,7 @@ function nativeAgent(id: string, cwd: string) {
   const tools = new Map<string, Tool>()
   const guards = new Set<Guard>()
   const sections = new Set<string>()
-  const agent: Agent = { id, session: { header: { id, cwd } }, followup: vi.fn(), ctx: {
+  const agent: Agent & { status: "idle" | "running" } = { id, status: "idle", session: { header: { id, cwd } }, followup: vi.fn(), ctx: {
     tools: {
       register(options) { const tool = options as Tool; tools.set(tool.name, tool); return () => { tools.delete(tool.name) } },
       getAll: () => [], restrict: () => () => {},
@@ -64,7 +64,7 @@ async function fixture() {
   })
   const host: Host = {
     inject: (_deps, apply) => apply(host), effect: acquire => cleanup.push(acquire()),
-    on: (event, callback) => { listeners[event] = callback },
+    on: (event, callback) => { Object.assign(listeners, { [event]: callback }) },
     agents: { list: () => [...agents.values()].map(item => item.agent) },
     sessionController: { create, resolveAgent: resolve }, workspaceRegistry: { list: () => workspaces },
   }
@@ -83,7 +83,12 @@ async function fixture() {
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners }
+  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners,
+    idle(agent: ReturnType<typeof nativeAgent>["agent"]) {
+      agent.status = "idle"
+      ;(listeners as { "agent/status"?: (event: { agent: Agent; status: string }) => void })["agent/status"]?.({ agent, status: "idle" })
+    },
+  }
 }
 
 it("creates one native task session per room and employee, including simultaneous first mentions", async () => {
@@ -152,4 +157,19 @@ it("returns a warning for a missing owner or failed followup without losing eith
   expect(await rooms.postUserMessage(room.id, { content: "Two" })).toMatchObject({ seq: 2, notified: [],
     warnings: [{ target: "coordinator", code: "wake_failed" }] })
   expect((await rooms.readMessages(room.id, {})).messages.map(item => item.content)).toEqual(["One", "Two"])
+})
+
+it("merges three busy mentions and lets the next turn read every unread message", async () => {
+  const { rooms, room, employeeId, agents, create, idle } = await fixture()
+  const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
+  await ping("initial")
+  const id = create.mock.calls[0]![0].sessionId
+  const { agent } = agents.get(id)!
+  expect((await rooms.readRoom(id, room.id, {})).messages.map(m => m.content)).toEqual(["initial"])
+  agent.status = "running"
+  for (const content of ["one", "two", "three"]) expect((await ping(content)).notified).toEqual([employeeId])
+  expect(agent.followup).toHaveBeenCalledTimes(1)
+  idle(agent)
+  await vi.waitFor(() => expect(agent.followup).toHaveBeenCalledTimes(2))
+  expect((await rooms.readRoom(id, room.id, {})).messages.map(m => m.content)).toEqual(["one", "two", "three"])
 })

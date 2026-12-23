@@ -9,6 +9,7 @@ import type { RoomWake, WakeWarning } from "./rooms.js"
 type Bureau = ReturnType<typeof createBureau>
 interface SessionAgent extends MemberAgent {
   session: { header: { id: string; cwd?: string } }
+  readonly status: "idle" | "running"
   ctx: MemberAgent["ctx"] & { tools: { register(options: object): () => void } }
   followup(message: { id: string; role: "user"; source: { kind: "user" }; content: { type: "text"; text: string }[] }): void
 }
@@ -16,6 +17,7 @@ interface TaskContext {
   inject(deps: string[], apply: (ctx: TaskContext) => void): unknown
   effect(acquire: () => () => void, label: string): unknown
   on(event: "agent/created" | "agent/disposed", callback: (event: { agent: SessionAgent }) => void | Promise<undefined>): unknown
+  on(event: "agent/status", callback: (event: { agent: SessionAgent; status: SessionAgent["status"] }) => void): unknown
   agents: { list(): readonly SessionAgent[] }
   sessionController: {
     create(input: { workspaceId: string; sessionId: string }): Promise<{ sessionId: string; agentPreset?: string }>
@@ -35,6 +37,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const attaching = new Map<SessionAgent, Promise<boolean>>()
     const attached = new Map<SessionAgent, () => void>()
     const unavailable = new WeakSet<SessionAgent>()
+    const waiting = new Map<string, Map<string, RoomWake>>()
     let live = true
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
@@ -112,11 +115,26 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
       if (!await rooms.canDispatch(room.id, employeeId)) return "skipped"
       if (!live || unavailable.has(agent)) return "session_unavailable"
+      if (agent.status === "running") {
+        const pending = waiting.get(agent.id) ?? new Map<string, RoomWake>()
+        pending.set(room.id, { room, target, reason, author })
+        waiting.set(agent.id, pending)
+        return
+      }
       agent.followup({ id: randomUUID(), role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
     }
 
     ctx.on("agent/created", async ({ agent }) => { await attach(agent); return undefined })
     ctx.on("agent/disposed", ({ agent }) => { detach(agent) })
+    ctx.on("agent/status", ({ agent, status }) => {
+      if (status !== "idle") return
+      const pending = waiting.get(agent.id)
+      if (!pending) return
+      waiting.delete(agent.id)
+      for (const request of pending.values()) void deliver?.(request).then(result => {
+        if (result && result !== "skipped") console.warn("Bureau deferred wake failed", result, request.room.id, request.target)
+      }).catch(error => console.error("Bureau deferred wake failed", error))
+    })
     ctx.effect(() => {
       void bureau.rooms().then(rooms => rooms.pruneTaskSessions()).then(() => Promise.all(ctx.agents.list().map(attach)))
         .catch(error => { if (live) console.error("Bureau could not restore task session scopes", error) })
@@ -124,6 +142,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         live = false
         deliver = undefined
         releaseSession = undefined
+        waiting.clear()
         for (const agent of attached.keys()) detach(agent)
       }
     }, "bureau: task session lifecycle")
