@@ -4,6 +4,7 @@ import zh from "../../locale/zh.json" with { type: "json" }
 import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
 import { DepartmentPanel, EmployeePanel } from "./directory.js"
 import { ConversationPanel, coordinatorRequest, SettingsPanel, type Translate } from "./coordinator.js"
+import { RoomPanel, roomStyles } from "./rooms.js"
 
 const id = "bureau"
 const h = React.createElement
@@ -21,6 +22,7 @@ const style = `
 .bureau-conversations {list-style:none;padding:0;max-width:52rem}
 .bureau-conversations li {padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2)}
 .bureau-detail {margin-top:6px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+${roomStyles}
 `
 
 interface LocaleSnapshot { active: string; locales: readonly { id: string; fallback?: string }[] }
@@ -86,7 +88,7 @@ function Page({ ctx, t }: { ctx: ClientContext; t: Translate }) {
       : section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, setLabels: updateLabels, t })
       : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
       : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
-      : h("p", null, t("placeholder"))))
+      : h(RoomPanel, { snapshot, labels, t, language, open: openNativeSession })))
 }
 
 export const inject = ["slots", "locale", "uiWorkspace", "sessions"]

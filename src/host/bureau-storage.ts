@@ -1,6 +1,6 @@
 import { StorageError, type VersionedState } from "./storage.js"
 
-const tables = ["employees", "departments", "state"] as const
+const tables = ["employees", "departments", "rooms", "state"] as const
 type TableName = typeof tables[number]
 interface RawTable {
   entries(): Iterable<[string, unknown]>
@@ -19,7 +19,7 @@ function checkEnvelope(raw: unknown) {
 // The installed DomainFacility decodes stored table values via schema.parse.
 const valueSchema = { parse: checkEnvelope }
 const spec = { name: "bureau", version: 1, layout: "per-record", tables: {
-  employees: { valueSchema }, departments: { valueSchema }, state: { valueSchema },
+  employees: { valueSchema }, departments: { valueSchema }, rooms: { valueSchema }, state: { valueSchema },
 } } as const
 export interface BureauStorageDomain { open(declaration: typeof spec): Promise<Domain> }
 
