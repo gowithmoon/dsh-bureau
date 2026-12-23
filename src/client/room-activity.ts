@@ -130,7 +130,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
   }
 
   const targets = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
-  const before = caret === undefined ? undefined : draft.text.slice(0, caret).match(/(?:^|s)@([^s@]*)$/u)
+  const before = caret === undefined ? undefined : draft.text.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/u)
   const mentionStart = before && caret !== undefined ? caret - before[1]!.length - 1 : undefined
   const options = before && mentionStart !== undefined && !draft.mentions.some(item => item.start <= mentionStart && mentionStart < item.end)
     ? targets.filter(item => item.name.toLocaleLowerCase(language).includes(before[1]!.toLocaleLowerCase(language))) : []
