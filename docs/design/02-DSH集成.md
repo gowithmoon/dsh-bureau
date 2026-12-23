@@ -35,38 +35,31 @@
 
 ## 3. 角色注入
 
-- 协调者对话与成员会话都用默认预设，在 `setup(agentCtx)` 里注册提示词段、插件工具与 guard；这些注册随 Agent dispose 释放，插件另在自己的 effect 中保留 disposer。
+- 创建协调者与成员会话时保存当前默认预设与工作目录，显式调用 `workspace.attachSession` 归入工作区。在 `setup(agentCtx)` 挂载预设并注册提示词段、工具与 guard；恢复时以记录的预设重跑 `setup`，不重设 cwd。作用域注册随 Agent 释放。
 - 成员会话禁用 `ask_user_question`（`tools.restrict` deny + guard）。
 - 协调者首版不收窄基础工具（[ADR-0001](../adr/0001-follow-dsh-default-preset.md)）。
 
-## 4. 技能隔离
+## 4. 推荐技能
 
-主方案：在成员 Agent 作用域内让技能目录只包含被分配技能（例如作用域内注册过滤后的提供方，或其他阶段 0 找到的手段），并用 guard 拒绝加载未分配技能。
-
-降级：若默认预设的全量目录无法在成员作用域过滤，技能分配降级为「推荐」：提示词告知成员应使用的技能，界面在技能分配处注明「仅为推荐，DSH 当前无法对单个成员隐藏技能」。不为此维护自有预设。
+首版按推荐处理。提示词列出推荐项，界面注明不隐藏全局技能、不提供隔离保证。不维护自有预设，不注册 `bureau_skill`；原生加载工具的 guard 只能作为补强。
 
 ## 5. MCP 隔离
 
 在成员 Agent 作用域注册同步 guard，每次执行读取最新成员记录：
 
-- `mcp__<server>__*`（含 `load_tools`）的 server 不在名单 → 拒绝。
+- 普通工具及按需加载器的真实服务器归属须明确且在名单内；归属不明或歧义时拒绝，不以工具名前缀猜测。
 - `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 的 `server` 参数不在名单 → 拒绝。
 - 同时用 `tools.restrict` deny 已知的未分配服务器工具，减少模型看到它们。
 
-回退：若 guard 有漏洞，改为在成员作用域按名单 `agentCtx.plugin(McpClient, config)` 挂载并隐藏全局 MCP 工具；前提是能从 `mcpManager.list()` 读到可挂载的配置，否则重新评估，禁止插件自存凭据。
+`mcpManager.list()` 不提供可重挂载配置；不为回退方案自存凭据或复制配置。调用 guard 不等于隐藏工具目录。
 
 ## 6. Client 与 Host 通信
 
-两种候选，阶段 0 定：
-
-- DSH 原生 `@Remote` 方法（自带认证、流式、peer），Client 经 `ctx.remote` 调用。优先。
-- `ctx.webServer.register('/bureau/api/*')`，`auth` 默认 required，Client 同源 fetch。
-
-实时刷新首选流式通道；不可行则 2 秒轮询。
+首版使用 DSH `webServer` 注册须登录的插件内部路由，Client 同源调用，变化通知使用 SSE。复用宿主监听器，不另开端口或提供公开 API。自定义严格 `@Remote` 因本机缺官方生成器未实测，不判为传输失败。
 
 ## 7. 依赖解析
 
-Host 代码若需 import DSH 包（如 `defineDomain`、`McpClient`），本地链接安装能否解析到 DSH 自身的同一实例需阶段 0 验证；不行则只用 `ctx.*` 服务，DSH 包仅作 `peerDependencies` 与类型。
+链接安装的探针按包名导入 DSH 自带包失败。正式 Host 优先使用 `ctx.*`，不硬编码安装目录或另外安装一份 DSH 运行时包。
 
 ## 8. 安全
 
