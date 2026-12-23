@@ -15,7 +15,9 @@ export interface RoomDetails {
   room: Room
   participants: { id: string; name: string; title: string; departments: string[] }[]
   progress: ProgressCard | null
+  wakeWarnings?: { target: string; code: WakeWarning }[]
 }
+export type WakeWarning = "wake_failed" | "session_unavailable"
 export const progressStatuses = ["pending", "running", "done", "blocked", "failed"] as const
 export interface ProgressCard {
   roomId: string; updatedAt: number

@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest"
+import { createServer } from "node:http"
+import { once } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,6 +9,7 @@ import { createBureau } from "../src/host/bureau.js"
 import { memoryBureauStorage } from "../src/host/bureau-storage.js"
 import { createDirectory } from "../src/host/directory.js"
 import { createRooms } from "../src/host/rooms.js"
+import { roomsHandler } from "../src/host/rooms-http.js"
 
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose() })
@@ -31,6 +34,42 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
   }
   return { open, close, storage }
 }
+
+it("returns a successful HTTP send before delivery finishes and exposes a later delivery failure across reopen", async () => {
+  let finish!: (value: "session_unavailable") => void
+  const delivery = new Promise<"session_unavailable">(resolve => { finish = resolve })
+  const { open, close } = fixture(undefined, () => delivery)
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered" })
+  const server = createServer((req, res) => void roomsHandler(bureau)(req, res, { principal: { kind: "owner" } }))
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  cleanup.push(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  const url = `http://127.0.0.1:${address.port}/api/bureau/rooms`
+  try {
+    const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(700),
+      headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" },
+      body: JSON.stringify({ action: "send", roomId: room.id, content: "Save first", mentions: ["coordinator"] }) })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual({ messageId: expect.any(String), seq: 1 })
+    expect(await (await fetch(`${url}?id=${room.id}&view=messages`)).json()).toMatchObject({
+      messages: [{ content: "Save first", mentions: ["coordinator"] }],
+    })
+    finish("session_unavailable")
+    await vi.waitFor(async () => {
+      expect(await (await fetch(`${url}?id=${room.id}`)).json()).toMatchObject({
+        wakeWarnings: [{ target: "coordinator", code: "session_unavailable" }],
+      })
+    })
+    close()
+    expect(await (await open().rooms()).details(room.id)).toMatchObject({
+      wakeWarnings: [{ target: "coordinator", code: "session_unavailable" }],
+    })
+  } finally { finish("session_unavailable") }
+})
 
 it("wakes only the eligible targets after saving, without passing the message body to delivery", async () => {
   const wake = vi.fn<NonNullable<Parameters<typeof createRooms>[0]["wake"]>>().mockResolvedValue(undefined)

@@ -148,7 +148,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
         }
         if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
-        if (live) wakes.acknowledge(batch.id)
+        if (live) { wakes.acknowledge(batch.id); rooms.clearWakeWarning(roomId, target) }
       }
       return "session_unavailable"
     }
@@ -168,9 +168,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     }
     async function recover(sessionId?: string) {
       if (!live) return
-      const { wakes } = await bureau.rooms()
+      const rooms = await bureau.rooms()
       if (!live) return
-      await Promise.all(wakes.list(sessionId).map(({ roomId, target }) => deliver?.(roomId, target)))
+      await Promise.all(rooms.wakes.list(sessionId).map(({ roomId, target }) => rooms.recoverWake(roomId, target)))
     }
 
     ctx.on("agent/created", async ({ agent }) => { await attach(agent); return undefined })

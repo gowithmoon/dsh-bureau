@@ -35,7 +35,7 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
         chunks.push(chunk)
       }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"))
-      if (body?.action === "send") return send(201, await rooms.postUserMessage(body.roomId, { content: body.content, mentions: body.mentions }))
+      if (body?.action === "send") return send(201, await rooms.queueUserMessage(body.roomId, { content: body.content, mentions: body.mentions }))
       if (body?.action !== "rename") return send(400, { code: "invalid_input" })
       return send(200, await rooms.rename(body.roomId, body.title))
     } catch (error) {

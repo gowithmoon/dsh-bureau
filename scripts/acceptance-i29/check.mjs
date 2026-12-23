@@ -43,8 +43,8 @@ if (process.env.PHASE === "pending") {
   const { sessionId: direct } = await api("direct", { employeeId, workspaceId: directId })
   const { roomId } = await call(owner, "bureau_create_room", { title: "Coalescing", workspacePath: path, participantIds: [employeeId] })
   async function ping(content) {
-    const { notified, warnings } = await api("rooms", { action: "send", roomId, content, mentions: [employeeId] }, 201)
-    assert.deepEqual(notified, [employeeId]); assert.equal(warnings, undefined)
+    const { messageId, seq } = await api("rooms", { action: "send", roomId, content, mentions: [employeeId] }, 201)
+    assert.equal(typeof messageId, "string"); assert(Number.isSafeInteger(seq))
   }
   await ft("hold"); await ping("initial")
   const { id } = await eventually(async () => (await ft("seen"))[0], "Task did not start")

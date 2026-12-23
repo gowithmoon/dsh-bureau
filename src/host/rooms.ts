@@ -6,6 +6,7 @@ import type { createDirectory } from "./directory.js"
 import { decodeDepartment, decodeEmployee } from "./directory-validation.js"
 import type { openRoomMessages } from "./room-messages.js"
 import { serialQueue, StorageError } from "./storage.js"
+import type { WakeWarning } from "../shared/rooms.js"
 
 const messages = {
   unknown_caller: "This operation requires a Bureau coordinator conversation.",
@@ -41,7 +42,7 @@ export type RoomWake = {
   room: Room; target: string; reason: "mention" | "report" | "user"
   author: Pick<RoomMessage, "senderKind" | "senderName">
 }
-export type WakeWarning = "wake_failed" | "session_unavailable"
+export type { WakeWarning } from "../shared/rooms.js"
 interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
 interface RoomSession { roomId: string; employeeId: string; sessionId: string }
 function decodeSession(value: unknown): RoomSession {
@@ -158,7 +159,8 @@ export function createRooms(deps: Dependencies) {
   function details(room: Room): RoomDetails {
     const people = new Map(employees.entries())
     const names = new Map(departments.entries().map(([id, item]) => [id, item.name]))
-    return { room, progress: progress.get(room.id) ?? null, participants: room.participantIds.flatMap(id => {
+    const wakeWarnings = deps.messages.wakes.warnings(room.id)
+    return { room, progress: progress.get(room.id) ?? null, ...(wakeWarnings.length && { wakeWarnings }), participants: room.participantIds.flatMap(id => {
       const employee = people.get(id)
       return employee ? [{ id, name: employee.name, title: employee.title,
         departments: employee.departmentIds.flatMap(key => names.has(key) ? [names.get(key)!] : []) }] : []
@@ -210,14 +212,27 @@ export function createRooms(deps: Dependencies) {
     deps.onChange?.(room.id)
     return { saved, requests, wakeFailed }
   }
+  async function deliver(request: RoomWake): Promise<WakeWarning | "skipped" | undefined> {
+    let result
+    try { result = await deps.wake?.(request) } catch { result = "wake_failed" as const }
+    if (result && result !== "skipped" && await canDispatch(request.room.id, request.target === "coordinator" ? undefined : request.target)) {
+      if (deps.messages.wakes.warn(request.room.id, request.target, result)) deps.onChange?.(request.room.id)
+    }
+    return result
+  }
+  const canDispatch = (roomId: string, employeeId?: string) => membership(async () => {
+    const room = table.get(roomId)
+    if (room?.id !== roomId || room.archived) return false
+    if (employeeId === undefined) return true
+    const employee = employees.get(employeeId)
+    return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
+  })
   async function notify({ saved, requests, wakeFailed }: ReturnType<typeof post>) {
     const notified: string[] = []
     const warnings: { target: string; code: WakeWarning }[] = []
     const wake = deps.wake
     if (wake) {
-      const outcomes = await Promise.all(requests.map(async request => {
-        try { return wakeFailed ? "wake_failed" as const : await wake(request) } catch { return "wake_failed" as const }
-      }))
+      const outcomes = await Promise.all(requests.map(request => wakeFailed ? "wake_failed" as const : deliver(request)))
       requests.forEach(({ target }, index) => {
         const code = outcomes[index]
         if (code === undefined) notified.push(target)
@@ -228,16 +243,18 @@ export function createRooms(deps: Dependencies) {
   }
   return {
     wakes: deps.messages.wakes,
+    clearWakeWarning(roomId: string, target: string) {
+      if (deps.messages.wakes.clearWarning(roomId, target)) deps.onChange?.(roomId)
+    },
+    async recoverWake(roomId: string, target: string) {
+      const batch = deps.messages.wakes.next(roomId, target)
+      if (batch) await deliver({ room: find(roomId), target, reason: batch.reason,
+        author: { senderKind: batch.senderKind, senderName: batch.senderName ?? undefined } })
+    },
     taskSession: (sessionId: string) => membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId))),
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
-    canDispatch: (roomId: string, employeeId?: string) => membership(async () => {
-      const room = table.get(roomId)
-      if (room?.id !== roomId || room.archived) return false
-      if (employeeId === undefined) return true
-      const employee = employees.get(employeeId)
-      return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
-    }),
+    canDispatch,
     pruneTaskSessions: () => membership(async () => {
       for (const binding of taskRecords()) {
         const room = table.get(binding.roomId)
@@ -267,6 +284,11 @@ export function createRooms(deps: Dependencies) {
     }),
     postUserMessage: (roomId: unknown, input: MessageInput) =>
       run(async () => post(find(roomId), input, { senderKind: "user" })).then(notify),
+    async queueUserMessage(roomId: unknown, input: MessageInput) {
+      const result = await run(async () => post(find(roomId), input, { senderKind: "user" }))
+      setImmediate(() => { void notify(result).catch(error => console.error("Bureau background wake failed", error)) })
+      return result.saved
+    },
     sendMessage: (sessionId: unknown, roomId: unknown, input: MessageInput) => membership(async () => {
       const { room, author } = await roomCaller(sessionId, roomId)
       return post(room, input, author)

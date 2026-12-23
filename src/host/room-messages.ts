@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite"
 import { randomUUID } from "node:crypto"
-import type { MessagePage, RoomMessage } from "../shared/rooms.js"
+import type { MessagePage, RoomMessage, WakeWarning } from "../shared/rooms.js"
 import { StorageError } from "./storage.js"
 import type { RoomWake } from "./rooms.js"
 
@@ -25,8 +25,8 @@ export function openRoomMessages(path: string) {
       );
       PRAGMA user_version = 1;
     `)
-    else if (version !== 1 && version !== 2) throw new StorageError("storage_incompatible")
-    if (version !== 2) db.exec(`
+    else if (version !== 1 && version !== 2 && version !== 3) throw new StorageError("storage_incompatible")
+    if (version === 0 || version === 1) db.exec(`
       CREATE TABLE wakes (
         id TEXT PRIMARY KEY, room_id TEXT NOT NULL, target TEXT NOT NULL,
         reason TEXT NOT NULL, sender_kind TEXT NOT NULL, sender_name TEXT,
@@ -37,6 +37,10 @@ export function openRoomMessages(path: string) {
       CREATE INDEX wakes_by_session ON wakes (session_id);
       CREATE INDEX wakes_by_target ON wakes (target);
       PRAGMA user_version = 2;
+    `)
+    if (version !== 3) db.exec(`
+      CREATE TABLE wake_warnings (room_id TEXT NOT NULL, target TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY (room_id, target));
+      PRAGMA user_version = 3;
     `)
     db.exec("COMMIT")
     // The room/seq index supplies MAX and keyset pagination. A single statement assigns and inserts the next seq atomically.
@@ -59,6 +63,11 @@ export function openRoomMessages(path: string) {
     const acknowledge = db.prepare("DELETE FROM wakes WHERE id = ?")
     const cancel = db.prepare("DELETE FROM wakes WHERE room_id = ? AND target = ?")
     const cancelEmployee = db.prepare("DELETE FROM wakes WHERE target = ?")
+    const warn = db.prepare(`INSERT INTO wake_warnings (room_id, target, code) VALUES (?, ?, ?)
+      ON CONFLICT (room_id, target) DO UPDATE SET code = excluded.code WHERE code <> excluded.code`)
+    const clear = db.prepare("DELETE FROM wake_warnings WHERE room_id = ? AND target = ?")
+    const clearEmployee = db.prepare("DELETE FROM wake_warnings WHERE target = ?")
+    const warnings = db.prepare("SELECT target, code FROM wake_warnings WHERE room_id = ? ORDER BY target")
     return {
       append(roomId: string, message: Omit<RoomMessage, "seq" | "id" | "createdAt">, targets: readonly WakeTarget[] = []) {
         const messageId = randomUUID()
@@ -78,6 +87,7 @@ export function openRoomMessages(path: string) {
               console.error("Bureau could not queue room wake", { roomId, messageId }, error)
             }
             db.exec("RELEASE wake_enqueue")
+            if (wakeFailed) for (const { target } of targets) warn.run(roomId, target, "wake_failed")
           }
           db.exec("COMMIT")
           return { messageId, seq, wakeFailed }
@@ -89,8 +99,11 @@ export function openRoomMessages(path: string) {
         bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target) },
         claim: (id: string) => { claim.run(id) },
         acknowledge: (id: string) => { acknowledge.run(id) },
-        cancel: (roomId: string, target: string) => { cancel.run(roomId, target) },
-        cancelEmployee: (id: string) => { cancelEmployee.run(id) },
+        cancel: (roomId: string, target: string) => { cancel.run(roomId, target); clear.run(roomId, target) },
+        cancelEmployee: (id: string) => { cancelEmployee.run(id); clearEmployee.run(id) },
+        warn: (roomId: string, target: string, code: WakeWarning) => !!warn.run(roomId, target, code).changes,
+        clearWarning: (roomId: string, target: string) => !!clear.run(roomId, target).changes,
+        warnings: (roomId: string) => warnings.all(roomId) as { target: string; code: WakeWarning }[],
       },
       page(roomId: string, direction: "before" | "after", seq: number, limit: number): MessagePage {
         const rows = (direction === "before" ? older : newer).all(roomId, seq, limit + 1) as unknown as Row[]
