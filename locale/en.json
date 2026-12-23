@@ -48,6 +48,21 @@
     "roomOwner": "Conversation with {coordinator}",
     "roomOpenOwner": "Open conversation",
     "roomParticipants": "Participants",
-    "roomNoParticipants": "No participants yet."
+    "roomNoParticipants": "No participants yet.",
+    "progressEmpty": "No {progress} yet.",
+    "progress_pending": "Pending",
+    "progress_running": "Running",
+    "progress_done": "Done",
+    "progress_blocked": "Blocked",
+    "progress_failed": "Failed",
+    "roomMessages": "Messages",
+    "messagesLoading": "Loading messages…",
+    "messagesEmpty": "No messages yet.",
+    "messagesOlder": "Load older messages",
+    "message_user": "User",
+    "message_system": "System",
+    "messageDeleted": "deleted",
+    "messageDraft": "Message",
+    "messageSend": "Send"
   }
 }

@@ -48,6 +48,21 @@
     "roomOwner": "所属{coordinator}对话",
     "roomOpenOwner": "打开对话",
     "roomParticipants": "参与者",
-    "roomNoParticipants": "还没有参与者。"
+    "roomNoParticipants": "还没有参与者。",
+    "progressEmpty": "还没有{progress}。",
+    "progress_pending": "待开始",
+    "progress_running": "进行中",
+    "progress_done": "已完成",
+    "progress_blocked": "受阻",
+    "progress_failed": "失败",
+    "roomMessages": "消息",
+    "messagesLoading": "正在加载消息…",
+    "messagesEmpty": "还没有消息。",
+    "messagesOlder": "加载更早的消息",
+    "message_user": "用户",
+    "message_system": "系统",
+    "messageDeleted": "已删除",
+    "messageDraft": "消息内容",
+    "messageSend": "发送"
   }
 }

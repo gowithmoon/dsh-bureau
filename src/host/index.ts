@@ -5,7 +5,8 @@ import { installCoordinator } from "./coordinator-host.js"
 import { coordinatorBindings } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
-import { roomsPath } from "../shared/rooms.js"
+import { roomEventsPath, roomsPath } from "../shared/rooms.js"
+import { createRoomEvents } from "./room-events.js"
 import { openRoomMessages } from "./room-messages.js"
 import { createBureau } from "./bureau.js"
 import { openBureauStorage, type BureauStorageDomain } from "./bureau-storage.js"
@@ -29,6 +30,7 @@ type Route = { kind: "exact"; path: string; auth: "required" } & (
 interface WebContext extends HostContext { webServer: { register(route: Route): () => void } }
 
 export function apply(ctx: HostContext): void {
+  const events = createRoomEvents()
   let messageStore: Promise<ReturnType<typeof openRoomMessages>> | undefined
   const messages = () => messageStore ??= (async () => {
     const directory = join(ctx.profileContext.home, "data", "bureau")
@@ -47,6 +49,7 @@ export function apply(ctx: HostContext): void {
   }
   ctx.effect(() => async () => {
     disposed = true
+    events.close()
     const db = await messageStore?.catch(() => undefined)
     db?.close()
     const handle = await opened?.catch(() => undefined)
@@ -75,7 +78,7 @@ export function apply(ctx: HostContext): void {
     const db = await messages()
     if (disposed) throw new Error("Bureau storage closed")
     const bindings = coordinatorBindings(storage)
-    return rooms ??= createRooms({ storage: store, directory: people, messages: db,
+    return rooms ??= createRooms({ storage: store, directory: people, messages: db, onChange: events.publish,
       isCoordinator: async id => (await bindings.read()).some(item => item.sessionId === id),
       async workspaces() {
         const registry = ctx.get("workspaceRegistry") as { list(): readonly { path: string; title: string }[] }
@@ -90,6 +93,9 @@ export function apply(ctx: HostContext): void {
     web.effect(() => web.webServer.register({
       kind: "exact", path: roomsPath, auth: "required", handler: roomsHandler(bureau),
     }), "bureau: rooms route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: roomEventsPath, auth: "required", handler: events.handler,
+    }), "bureau: room events route")
     web.effect(() => web.webServer.register({
       kind: "exact", path: `/${statusPath}`, auth: "required",
       async resource() {

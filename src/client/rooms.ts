@@ -1,6 +1,7 @@
 import * as React from "react"
 import type { Labels, CoordinatorSnapshot } from "../shared/coordinator.js"
-import { roomsPath, type Room, type RoomDetails } from "../shared/rooms.js"
+import { roomEventsPath, roomsPath, type Room, type RoomDetails } from "../shared/rooms.js"
+import { RoomMessages, RoomProgress, roomActivityStyles } from "./room-activity.js"
 import { coordinatorRequest, type Translate } from "./coordinator.js"
 
 const h = React.createElement
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export const roomStyles = `
+  ${roomActivityStyles}
   .bureau-rooms {display:grid;grid-template-columns:minmax(10rem,16rem) minmax(0,1fr);gap:24px;max-width:68rem}
   .bureau-room-list {list-style:none;padding:0;margin:0}
   .bureau-room-list li {margin-block-end:8px}
@@ -37,6 +39,16 @@ export function RoomPanel(props: Props) {
   const [selected, select] = React.useState<string>()
   const [failed, setFailed] = React.useState(false)
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
+  const [activity, changed] = React.useReducer((x: number) => x + 1, 0)
+  React.useEffect(() => {
+    const events = new EventSource(new URL(roomEventsPath, document.baseURI))
+    let polling: ReturnType<typeof setInterval> | undefined
+    const ready = () => { clearInterval(polling); polling = undefined; changed() }
+    events.addEventListener("ready", ready)
+    events.addEventListener("room", changed)
+    events.onerror = () => { polling ??= setInterval(changed, 2000) }
+    return () => { events.close(); clearInterval(polling) }
+  }, [])
   React.useEffect(() => {
     const controller = new AbortController()
     setFailed(false)
@@ -44,7 +56,7 @@ export function RoomPanel(props: Props) {
       .then(value => { if (!controller.signal.aborted) setRooms(value) })
       .catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
-  }, [revision])
+  }, [revision, activity])
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
   const id = rooms?.some(room => room.id === selected) ? selected : rooms?.[0]?.id
   return h(React.Fragment, null, h("h2", null, labels.room),
@@ -55,10 +67,10 @@ export function RoomPanel(props: Props) {
       h("ul", { className: "bureau-room-list", "aria-label": labels.room }, rooms.map(room => h("li", { key: room.id },
         h("button", { type: "button", "aria-pressed": room.id === id, onClick: () => select(room.id) }, room.title,
           h("time", { dateTime: new Date(room.createdAt).toISOString() }, date.format(room.createdAt)))))),
-      id && h(RoomInfo, { ...props, key: id, id, refresh })))
+      id && h(RoomInfo, { ...props, key: id, id, refresh, activity })))
 }
 
-function RoomInfo({ id, snapshot, labels, t, open, refresh }: Props & { id: string; refresh(): void }) {
+function RoomInfo({ id, snapshot, labels, t, open, refresh, activity, language }: Props & { id: string; refresh(): void; activity: number }) {
   const [detail, setDetail] = React.useState<RoomDetails>()
   const [editing, edit] = React.useState(false)
   const [title, setTitle] = React.useState("")
@@ -69,12 +81,12 @@ function RoomInfo({ id, snapshot, labels, t, open, refresh }: Props & { id: stri
   React.useEffect(() => () => pending.current?.abort(), [])
   React.useEffect(() => {
     const controller = new AbortController()
-    setFailure(undefined)
+    setFailure(current => current === "load" ? undefined : current)
     void request<RoomDetails>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), id)
       .then(value => { if (!controller.signal.aborted) setDetail(value) })
       .catch(() => { if (!controller.signal.aborted) setFailure("load") })
     return () => controller.abort()
-  }, [id, revision])
+  }, [id, revision, activity])
   async function run(kind: "open" | "save", task: (signal: AbortSignal) => Promise<void>) {
     if (pending.current) return
     const controller = new AbortController()
@@ -89,6 +101,7 @@ function RoomInfo({ id, snapshot, labels, t, open, refresh }: Props & { id: stri
   const { room, participants } = detail
   const owner = snapshot.conversations.find(item => item.sessionId === room.ownerSessionId)
   return h("article", { className: "bureau-room-info" }, h("h3", null, room.title), error,
+    h(RoomProgress, { label: labels.progress, t, progress: detail.progress }),
     editing ? h("form", { onSubmit: (event: React.FormEvent) => {
       event.preventDefault()
       if (!title.trim()) return
@@ -109,5 +122,6 @@ function RoomInfo({ id, snapshot, labels, t, open, refresh }: Props & { id: stri
         }) }, owner?.title || t("roomOpenOwner")))),
     h("h4", null, t("roomParticipants")), participants.length
       ? h("ul", null, participants.map(item => h("li", { key: item.id }, [item.name, item.title, ...item.departments].filter(Boolean).join(" · "))))
-      : h("p", null, t("roomNoParticipants")))
+      : h("p", null, t("roomNoParticipants")),
+    h(RoomMessages, { room, labels, t, language, activity }))
 }
