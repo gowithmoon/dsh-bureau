@@ -55,6 +55,31 @@ it("rejects a send when its durable intent cannot be stored and admits a clean r
   await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
 })
 
+it("acknowledges a tool send before delivery and keeps it recoverable if the warning write fails", async () => {
+  let finish!: (result: "session_unavailable") => void
+  const result = new Promise<"session_unavailable">(resolve => { finish = resolve })
+  const wake = vi.fn().mockReturnValueOnce(result).mockResolvedValue(undefined)
+  const { open, close, sql } = fixture(undefined, wake)
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  sql("CREATE TRIGGER refuse_warning BEFORE INSERT ON wake_warnings BEGIN SELECT RAISE(ABORT, 'warning unavailable'); END")
+  const log = vi.spyOn(console, "error").mockImplementation(() => {})
+  try {
+    expect(await rooms.sendMessage("coordinator-a", room.id, { content: "Do work", mentions: [member!.id] }))
+      .toEqual({ seq: 1, messageId: expect.any(String) })
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
+    finish("session_unavailable")
+    await vi.waitFor(() => expect(log).toHaveBeenCalled())
+    close()
+    const reopened = await open().rooms()
+    expect((await reopened.readMessages(room.id, {})).messages).toMatchObject([{ content: "Do work" }])
+    await reopened.recoverWake(room.id, member!.id)
+    expect(wake).toHaveBeenCalledTimes(2)
+  } finally { finish("session_unavailable"); log.mockRestore() }
+}, 1000)
+
 it("returns a successful HTTP send before delivery finishes and exposes a later delivery failure across reopen", async () => {
   let finish!: (value: "session_unavailable") => void
   const delivery = new Promise<"session_unavailable">(resolve => { finish = resolve })
@@ -110,9 +135,10 @@ it("wakes only the eligible targets after saving, without passing the message bo
     .toMatchObject({ notified: [lin!.id] })
   expect(await rooms.postUserMessage(room.id, { content: "secret" })).toMatchObject({ notified: ["coordinator"] })
   expect(await rooms.sendMessage("room-session", room.id, { kind: "report", content: "secret", mentions: [lin!.id, "coordinator"] }))
-    .toMatchObject({ notified: ["coordinator"] })
+    .toMatchObject({ seq: 3 })
   expect(await rooms.sendMessage("coordinator-a", room.id, { content: "secret", mentions: ["coordinator", lin!.id] }))
-    .toMatchObject({ notified: [lin!.id] })
+    .toMatchObject({ seq: 4 })
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(4))
   expect(wake.mock.calls.map(([request]) => [request.target, request.reason])).toEqual([
     [lin!.id, "mention"], ["coordinator", "user"], ["coordinator", "report"], [lin!.id, "mention"],
   ])

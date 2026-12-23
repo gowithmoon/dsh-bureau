@@ -189,10 +189,10 @@ it("restores task tools with the same member restrictions and routes a report ba
     messages: [{ content: mention.content }],
   })
   expect(JSON.parse(await send.execute({ roomId: room.id, kind: "report", content: "REPORT BODY" }, { agent: task.agent })))
-    .toMatchObject({ notified: ["coordinator"] })
-  expect(owner.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [
+    .toMatchObject({ seq: 2 })
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [
     { type: "text", text: expect.stringContaining("Lin在项目区「Release」发来回执") },
-  ] }))
+  ] })))
   expect(JSON.stringify(vi.mocked(owner.agent.followup).mock.calls)).not.toContain("REPORT BODY")
   await (await bureau.directory()).setEmployees([{ id: employeeId, disabled: true }])
   expect(task.check("bureau_send_message")).toBe("disabled_employee")

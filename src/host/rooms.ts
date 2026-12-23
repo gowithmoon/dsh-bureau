@@ -229,6 +229,13 @@ export function createRooms(deps: Dependencies) {
     const employee = employees.get(employeeId)
     return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
   })
+  function scheduleDelivery({ saved, requests }: ReturnType<typeof post>) {
+    if (deps.wake && requests.length) setImmediate(() => {
+      for (const request of requests) void deliver(request).catch(error =>
+        console.error("Bureau background wake failed", { roomId: request.room.id, target: request.target }, error))
+    })
+    return saved
+  }
   async function notify({ saved, requests }: ReturnType<typeof post>) {
     const notified: string[] = []
     const warnings: { target: string; code: WakeWarning }[] = []
@@ -292,15 +299,12 @@ export function createRooms(deps: Dependencies) {
     }),
     postUserMessage: (roomId: unknown, input: MessageInput) =>
       run(async () => post(find(roomId), input, { senderKind: "user" })).then(notify),
-    async queueUserMessage(roomId: unknown, input: MessageInput) {
-      const result = await run(async () => post(find(roomId), input, { senderKind: "user" }))
-      setImmediate(() => { void notify(result).catch(error => console.error("Bureau background wake failed", error)) })
-      return result.saved
-    },
+    queueUserMessage: (roomId: unknown, input: MessageInput) =>
+      run(async () => post(find(roomId), input, { senderKind: "user" })).then(scheduleDelivery),
     sendMessage: (sessionId: unknown, roomId: unknown, input: MessageInput) => membership(async () => {
       const { room, author } = await roomCaller(sessionId, roomId)
       return post(room, input, author)
-    }).then(notify),
+    }).then(scheduleDelivery),
     readMessages: (roomId: unknown, input: { beforeSeq?: unknown; afterSeq?: unknown; limit?: unknown }) => membership(async () => {
       const room = find(roomId)
       const { beforeSeq, afterSeq } = input
