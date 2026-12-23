@@ -2,7 +2,8 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { directPath, type DirectWorkspace } from "../shared/direct.js"
 import type { BureauStorage } from "./bureau-storage.js"
 import { decodeEmployee } from "./directory-validation.js"
-import { createDirect, DirectError } from "./direct.js"
+import { createDirect, DirectError, removeDirectBinding } from "./direct.js"
+import { memberHistory } from "./member-history.js"
 import { attachMemberAccess, type MemberAgent } from "./member-access.js"
 import { createMcpOwnership } from "./mcp-ownership.js"
 
@@ -29,14 +30,20 @@ export function createMemberAttachment(host: Pick<DirectContext, "get" | "effect
   const detach = (agent: MemberAgent) => attached.get(agent)?.release()
   return { detach, refresh() {
     for (const entry of attached.values()) try { entry.refresh() } catch { /* Visibility only. */ }
-  }, async attach(agent: MemberAgent, employeeId: string) {
-    const employees = (await storage()).table("employees", decodeEmployee)
+  }, async attach(agent: MemberAgent, employeeId?: string) {
+    const store = await storage()
+    const employees = store.table("employees", decodeEmployee)
+    const former = memberHistory(store)
     if (!live) throw new DirectError("open_failed")
     const existing = attached.get(agent)
     if (existing) return existing.release
     mcp()
     const effect = attachMemberAccess(agent, {
-      employee: () => { const record = employees.entries().find(([key]) => key === employeeId)?.[1]; return record?.id === employeeId ? record : undefined },
+      employee: () => {
+        if (employeeId === undefined || former.get(agent.id)) return
+        const record = employees.get(employeeId)
+        return record?.id === employeeId ? record : undefined
+      },
       async skills() {
         const skills = host.get("skills") as { list(): Promise<{ name: string }[]> } | undefined
         return (await skills?.list() ?? []).map(skill => skill.name)
@@ -50,6 +57,7 @@ export function createMemberAttachment(host: Pick<DirectContext, "get" | "effect
 }
 
 export function installDirect(host: Pick<DirectContext, "inject">, storage: () => Promise<BureauStorage>, member: ReturnType<typeof createMemberAttachment>) {
+  let remove: ((id: string) => Promise<void>) | undefined
   host.inject(["agents", "sessionController", "workspaceRegistry"], ctx => {
     const direct = createDirect({ storage,
       async employee(id) {
@@ -66,6 +74,7 @@ export function installDirect(host: Pick<DirectContext, "inject">, storage: () =
         await member.attach(result.agent, employeeId)
       },
     })
+    ctx.effect(() => { remove = direct.removeEmployee; return () => { remove = undefined } }, "bureau: direct session lifecycle")
     ctx.on("agent/created", async ({ agent }) => {
       const employeeId = await direct.employeeFor(agent.id)
       if (employeeId) await member.attach(agent, employeeId)
@@ -106,4 +115,5 @@ export function installDirect(host: Pick<DirectContext, "inject">, storage: () =
       }), "bureau: direct session route")
     })
   })
+  return { removeEmployee: (id: string) => remove?.(id) ?? removeDirectBinding(storage, id) }
 }

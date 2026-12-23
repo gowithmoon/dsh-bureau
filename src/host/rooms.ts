@@ -7,6 +7,7 @@ import { decodeDepartment, decodeEmployee } from "./directory-validation.js"
 import type { openRoomMessages } from "./room-messages.js"
 import { serialQueue, StorageError } from "./storage.js"
 import type { WakeWarning } from "../shared/rooms.js"
+import { memberHistory } from "./member-history.js"
 
 const messages = {
   unknown_caller: "This operation requires a Bureau coordinator conversation.",
@@ -152,6 +153,7 @@ export function createRooms(deps: Dependencies) {
     return { ...binding, workspacePath: room.workspacePath, archived: room.archived }
   }
   async function dropTask(binding: RoomSession) {
+    await memberHistory(deps.storage).put(binding.sessionId, true)
     await cursors.delete(cursorKey(binding.roomId, binding.sessionId))
     await sessions.delete(binding.sessionId)
     deps.onTaskRemoved?.(binding.sessionId)
@@ -243,6 +245,7 @@ export function createRooms(deps: Dependencies) {
   }
   return {
     wakes: deps.messages.wakes,
+    wasMember: (id: string) => memberHistory(deps.storage).get(id) === true,
     clearWakeWarning(roomId: string, target: string) {
       if (deps.messages.wakes.clearWarning(roomId, target)) deps.onChange?.(roomId)
     },

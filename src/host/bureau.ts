@@ -7,7 +7,7 @@ import type { createRooms } from "./rooms.js"
 import type { MemberAgent } from "./member-access.js"
 
 interface Modules {
-  attachMember?(agent: MemberAgent, employeeId: string): Promise<() => void>
+  attachMember?(agent: MemberAgent, employeeId?: string): Promise<() => void>
   storage(): Promise<BureauStorage>
   directory(): Promise<ReturnType<typeof createDirectory>>
   rooms(): Promise<ReturnType<typeof createRooms>>

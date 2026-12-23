@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { DirectResult, DirectWorkspace } from "../shared/direct.js"
 import type { BureauStorage } from "./bureau-storage.js"
+import { memberHistory } from "./member-history.js"
 import { createVersionedStore, serialQueue, StorageError } from "./storage.js"
 
 interface Binding { sessionId: string; employeeId: string; cwd: string; preset: string }
@@ -24,6 +25,12 @@ export function directBindings(storage: Dependencies["storage"]) {
     return raw
   } })
 }
+export async function removeDirectBinding(storage: Dependencies["storage"], employeeId: string, store = directBindings(storage)) {
+  const binding = (await store.read()).find(row => row.employeeId === employeeId)
+  if (!binding) return
+  await memberHistory(await storage()).put(binding.sessionId, true)
+  await store.update(list => list.filter(row => row.employeeId !== employeeId))
+}
 export function createDirect(deps: Dependencies) {
   const store = directBindings(deps.storage)
   const run = serialQueue()
@@ -31,6 +38,8 @@ export function createDirect(deps: Dependencies) {
   return {
     binding: async (id: string) => (await store.read()).find(row => row.sessionId === id),
     async employeeFor(id: string) { return pending.get(id) ?? (await store.read()).find(row => row.sessionId === id)?.employeeId },
+    async wasMember(id: string) { return memberHistory(await deps.storage()).get(id) === true },
+    removeEmployee: (id: string) => run(() => removeDirectBinding(deps.storage, id, store)),
     open: (employeeId: string, workspaceId?: string): Promise<DirectResult> => run(async () => {
       const employee = await deps.employee(employeeId)
       if (!employee) throw new DirectError("unknown_employee")

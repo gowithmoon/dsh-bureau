@@ -42,7 +42,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const labels = coordinatorLabels(bureau.storage)
     const opening = new Map<string, Promise<string>>()
     const attaching = new Map<SessionAgent, Promise<boolean>>()
-    const attached = new Map<SessionAgent, () => void>()
+    const attached = new Map<SessionAgent, { member(): void; room(): void }>()
     const unavailable = new WeakSet<SessionAgent>()
     const draining = new Map<string, Promise<Result>>()
     let live = true
@@ -50,10 +50,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       unavailable.add(agent)
       const dispose = attached.get(agent)
       attached.delete(agent)
-      dispose?.()
+      dispose?.room(); dispose?.member()
     }
     releaseSession = id => {
-      for (const agent of new Set([...attaching.keys(), ...attached.keys()])) if (agent.id === id) detach(agent)
+      for (const [agent, release] of attached) if (agent.id === id) release.room()
     }
     function attach(agent: SessionAgent) {
       if (!live || unavailable.has(agent)) return Promise.resolve(false)
@@ -63,17 +63,23 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const task = (async () => {
         const rooms = await bureau.rooms()
         const binding = await rooms.taskSession(agent.id)
+        if (!binding && live && !unavailable.has(agent) && rooms.wasMember(agent.id)) {
+          const member = await bureau.attachMember(agent)
+          if (!live || unavailable.has(agent)) member()
+          else attached.set(agent, { member, room() {} })
+          return false
+        }
         if (!binding || agent.session.header.id !== binding.sessionId || agent.session.header.cwd !== binding.workspacePath ||
           !live || unavailable.has(agent)) return false
         const disposeMember = await bureau.attachMember(agent, binding.employeeId)
         if (!live || unavailable.has(agent)) { disposeMember(); return false }
-        const disposers = [disposeMember]
+        const disposers: (() => void)[] = []
         try {
           disposers.push(installRoomTools(agent, bureau, "employee"))
           disposers.push(agent.ctx.systemPrompt.section({ name: "bureau_task", order: 510, interpolate: false,
             text: () => `Your task room id is ${binding.roomId}. Read it with bureau_read_room, and use bureau_send_message with kind "report" to report the result.` }))
-        } catch (error) { for (const dispose of disposers.reverse()) dispose(); throw error }
-        attached.set(agent, () => { for (const dispose of disposers.reverse()) dispose() })
+        } catch (error) { for (const dispose of disposers.reverse()) dispose(); disposeMember(); throw error }
+        attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
         return true
       })().finally(() => { attaching.delete(agent) })
       attaching.set(agent, task)

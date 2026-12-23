@@ -64,6 +64,7 @@ export function apply(ctx: HostContext): void {
   const bindings = coordinatorBindings(storage)
   const directs = directBindings(storage)
   let task: ReturnType<typeof installTaskHost> | undefined
+  let direct: ReturnType<typeof installDirect>
   const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() {
     try { await storage(); await messages(); return true } catch { return false }
   } } }, { storage, attachMember: member.attach, async directory() {
@@ -71,7 +72,7 @@ export function apply(ctx: HostContext): void {
     return directory ??= createDirectory({
       storage: store,
       onEmployeeChange: member.refresh,
-      async onEmployeeDelete(id) { await (await bureau.rooms()).removeEmployee(id) },
+      async onEmployeeDelete(id) { await direct.removeEmployee(id); await (await bureau.rooms()).removeEmployee(id) },
       skills: { async list() {
         const registry = ctx.get("skills") as { list(): Promise<{ name: string }[]> }
         return (await registry.list()).map(s => s.name)
@@ -100,7 +101,7 @@ export function apply(ctx: HostContext): void {
   } })
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau)
-  installDirect(ctx, bureau.storage, member)
+  direct = installDirect(ctx, bureau.storage, member)
   task = installTaskHost(ctx, bureau)
 
   ctx.inject(["webServer"], (web) => {
