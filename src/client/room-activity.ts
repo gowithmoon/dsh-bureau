@@ -51,6 +51,7 @@ function editDraft(previous: Draft, text: string, edit: Edit | undefined): Draft
       if (start === end) end -= offset
       break
     case "deleteByCut": case "insertText": case "insertFromPaste": case "insertLineBreak":
+    case "insertCompositionText":
       break
     default: return { text, mentions: [] }
   }
