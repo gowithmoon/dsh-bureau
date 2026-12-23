@@ -38,15 +38,28 @@ async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq:
 interface History { messages: RoomMessage[]; older: boolean }
 interface Mention { id: string; start: number; end: number }
 interface Draft { text: string; mentions: Mention[] }
-function editDraft(previous: Draft, text: string): Draft {
-  if (text === previous.text) return previous
-  let start = 0, oldEnd = previous.text.length, end = text.length
-  while (start < oldEnd && start < end && previous.text[start] === text[start]) start++
-  while (start < oldEnd && start < end && previous.text[oldEnd - 1] === text[end - 1]) { oldEnd--; end-- }
-  const offset = end - oldEnd
+interface Edit { text: string; start: number; end: number; kind: string }
+function editDraft(previous: Draft, text: string, edit: Edit | undefined): Draft {
+  if (!edit || edit.text !== previous.text) return { text, mentions: [] }
+  let { start, end } = edit
+  const offset = text.length - previous.text.length
+  switch (edit.kind) {
+    case "deleteContentBackward": case "deleteWordBackward":
+      if (start === end) start += offset
+      break
+    case "deleteContentForward": case "deleteWordForward":
+      if (start === end) end -= offset
+      break
+    case "deleteByCut": case "insertText": case "insertFromPaste": case "insertLineBreak":
+      break
+    default: return { text, mentions: [] }
+  }
+  if (start < 0 || end > previous.text.length || end + offset < start ||
+    text.slice(0, start) !== previous.text.slice(0, start) || text.slice(end + offset) !== previous.text.slice(end))
+    return { text, mentions: [] }
   return { text, mentions: previous.mentions.flatMap(mention => {
     const next = mention.end <= start ? mention
-      : mention.start >= oldEnd ? { ...mention, start: mention.start + offset, end: mention.end + offset } : undefined
+      : mention.start >= end ? { ...mention, start: mention.start + offset, end: mention.end + offset } : undefined
     // Editing at either edge must not turn a selected name into a different token.
     if (!next || (next.start > 0 && !/\s/u.test(text[next.start - 1]!)) ||
       (next.end < text.length && !/\s/u.test(text[next.end]!))) return []
@@ -62,6 +75,19 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
   const [draft, setDraft] = React.useState<Draft>({ text: "", mentions: [] })
   const [caret, setCaret] = React.useState<number>()
   const input = React.useRef<HTMLTextAreaElement>(null)
+  const currentEdit = React.useRef<Edit | undefined>(undefined)
+  React.useLayoutEffect(() => {
+    const element = input.current
+    if (!element) return
+    // Native beforeinput covers deletion; React’s synthetic beforeInput only covers text insertion.
+    const capture = (event: InputEvent) => {
+      const edit = { text: element.value, start: element.selectionStart, end: element.selectionEnd, kind: event.inputType }
+      currentEdit.current = edit
+      setTimeout(() => { if (currentEdit.current === edit) currentEdit.current = undefined }, 0)
+    }
+    element.addEventListener("beforeinput", capture)
+    return () => element.removeEventListener("beforeinput", capture)
+  }, [room.archived])
   const nextCaret = React.useRef<number | undefined>(undefined)
   React.useLayoutEffect(() => {
     if (nextCaret.current === undefined) return
@@ -143,7 +169,8 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
   function insertMention(id: string, name: string) {
     if (caret === undefined || mentionStart === undefined) return
     const value = `@${name}`
-    const updated = editDraft(draft, draft.text.slice(0, mentionStart) + value + " " + draft.text.slice(caret))
+    const updated = editDraft(draft, draft.text.slice(0, mentionStart) + value + " " + draft.text.slice(caret),
+      { text: draft.text, start: mentionStart, end: caret, kind: "insertText" })
     if (updated.text.length > 32_000) return
     setDraft({ text: updated.text, mentions: [...updated.mentions, { id, start: mentionStart, end: mentionStart + value.length }] })
     nextCaret.current = mentionStart + value.length + 1
@@ -167,7 +194,9 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     !room.archived && h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
       h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-          setDraft(editDraft(draft, event.target.value)); setCaret(event.target.selectionStart)
+          const edit = currentEdit.current
+          currentEdit.current = undefined
+          setDraft(editDraft(draft, event.target.value, edit)); setCaret(event.target.selectionStart)
         },
         onSelect: (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
           const { selectionStart, selectionEnd } = event.currentTarget
