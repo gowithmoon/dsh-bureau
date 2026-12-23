@@ -220,3 +220,15 @@ it("recovers an unloaded task from its binding without replaying its confirmed w
   expect(resolve).not.toHaveBeenCalled()
   expect(cold.agent.followup).toHaveBeenCalledTimes(1)
 })
+
+it("uses the native inbox receipt after a flush failure instead of sending the same batch again", async () => {
+  const { rooms, room, owner, flush, restart } = await fixture()
+  flush.mockRejectedValueOnce(new Error("checkpoint unavailable"))
+  expect(await rooms.postUserMessage(room.id, { content: "Persist me" })).toMatchObject({ seq: 1,
+    warnings: [{ target: "coordinator", code: "wake_failed" }] })
+  expect(owner.agent.followup).toHaveBeenCalledTimes(1)
+  const reopened = restart()
+  await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(2))
+  expect(owner.agent.followup).toHaveBeenCalledTimes(1)
+  expect((await reopened.readRoom(owner.agent.id, room.id, {})).messages.map(m => m.content)).toEqual(["Persist me"])
+})
