@@ -38,6 +38,16 @@
     "labelDirect": "直聊",
     "labelProgress": "进度卡",
     "labelReport": "汇报",
-    "sections": "Bureau 栏目"
+    "sections": "Bureau 栏目",
+    "roomsLoading": "正在加载项目组…",
+    "roomsEmpty": "还没有{room}。请在原生对话中让{coordinator}创建。",
+    "roomTitle": "标题",
+    "roomRename": "修改标题",
+    "roomCancel": "取消",
+    "roomWorkspace": "工作区",
+    "roomOwner": "所属{coordinator}对话",
+    "roomOpenOwner": "打开对话",
+    "roomParticipants": "参与者",
+    "roomNoParticipants": "还没有参与者。"
   }
 }

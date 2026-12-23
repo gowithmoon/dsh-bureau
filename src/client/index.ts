@@ -4,6 +4,7 @@ import zh from "../../locale/zh.json" with { type: "json" }
 import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
 import { DepartmentPanel, EmployeePanel } from "./directory.js"
 import { ConversationPanel, coordinatorRequest, SettingsPanel, type Translate } from "./coordinator.js"
+import { RoomPanel, roomStyles } from "./rooms.js"
 
 const id = "bureau"
 const h = React.createElement
@@ -21,6 +22,7 @@ const style = `
 .bureau-conversations {list-style:none;padding:0;max-width:52rem}
 .bureau-conversations li {padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2)}
 .bureau-detail {margin-top:6px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+${roomStyles}
 `
 
 interface LocaleSnapshot { active: string; locales: readonly { id: string; fallback?: string }[] }
@@ -69,6 +71,12 @@ function Page({ ctx, t }: { ctx: ClientContext; t: Translate }) {
     setSnapshot(previous => previous && { ...previous, labels: value })
     refresh()
   }
+  async function openNativeSession(sessionId: string, signal: AbortSignal) {
+    try {
+      await ctx.sessions.refresh()
+      if (!signal.aborted) ctx.uiWorkspace.openSession(sessionId)
+    } catch { throw new Error("open_failed") }
+  }
   return h("section", { className: "bureau" }, h("style", null, style), h("h1", null, t("title")),
     h("nav", { "aria-label": t("sections") }, sections.map(key => h("button", { key, type: "button",
       "aria-pressed": section === key, onClick: () => { select(key); refresh() } },
@@ -76,16 +84,11 @@ function Page({ ctx, t }: { ctx: ClientContext; t: Translate }) {
     failed && h("div", { role: "alert" }, t("unavailable"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
     !snapshot && !failed && h("p", { role: "status" }, t("loading")),
     snapshot && (section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh,
-      open: async (sessionId, signal) => {
-        try {
-          await ctx.sessions.refresh()
-          if (!signal.aborted) ctx.uiWorkspace.openSession(sessionId)
-        } catch { throw new Error("open_failed") }
-      } })
+      open: openNativeSession })
       : section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, setLabels: updateLabels, t })
       : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base })
       : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
-      : h("p", null, t("placeholder"))))
+      : h(RoomPanel, { snapshot, labels, t, language, open: openNativeSession })))
 }
 
 export const inject = ["slots", "locale", "uiWorkspace", "sessions"]

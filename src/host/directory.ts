@@ -56,6 +56,13 @@ export function createDirectory(deps: Dependencies) {
     }
     return { employees, departments: records(groups.entries()), seed }
   }
+  function validateEmployee(record: Employee, previous: Employee | undefined, employees: Map<string, Employee>, departments: Map<string, Department>, cap: CapabilityDirectory) {
+    if (record.departmentIds.some(id => !departments.has(id))) fail("unknown_department")
+    if (record.skills.some(s => !cap.skills.includes(s) && !previous?.skills.includes(s))) fail("unknown_skill")
+    if (record.mcp.some(s => !cap.mcp.includes(s) && !previous?.mcp.includes(s))) fail("unknown_mcp")
+    if ([...employees.values()].some(e => e.id !== record.id && e.name.toLowerCase() === record.name.toLowerCase()))
+      fail("duplicate_employee_name")
+  }
   function snapshot(capabilities: CapabilityDirectory): DirectorySnapshot {
     const available = (skills: string[], mcp: string[]) => ({
       unavailableSkills: skills.filter(entry => !capabilities.skills.includes(entry)),
@@ -68,6 +75,25 @@ export function createDirectory(deps: Dependencies) {
     }
   }
   return {
+    withEmployeeRecords: run,
+    setEmployees: (raw: unknown, lang: Language = "en") => run(async () => {
+      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) return fail()
+      const { employees, departments } = await open(lang)
+      const cap = await catalog()
+      const pending = new Map<string, Employee>()
+      for (const value of raw) {
+        const { id, ...fields } = object(value)
+        const previous = id === undefined ? undefined : employees.get(text(id, 128)) ?? fail("unknown_employee")
+        const now = Date.now()
+        const input = employeeInput({ title: "", persona: "", departmentIds: [], skills: [], mcp: [], disabled: false, ...previous, ...fields })
+        const record = { ...input, id: previous?.id ?? randomUUID(), createdAt: previous?.createdAt ?? now, updatedAt: now }
+        validateEmployee(record, previous, employees, departments, cap)
+        pending.set(record.id, record)
+        employees.set(record.id, record)
+      }
+      for (const [id, record] of pending) await people.put(id, record)
+      return { changedEmployees: [...pending.values()].map(({ id, name }) => ({ id, name })) }
+    }),
     read: (lang: Language = "en") => run(async () => { await open(lang); return snapshot(await catalog()) }),
     execute: (raw: unknown) => run(async () => {
       const command = object(raw)
@@ -82,10 +108,7 @@ export function createDirectory(deps: Dependencies) {
         if (mcp.some(s => !cap.mcp.includes(s) && !previousMcp.includes(s))) fail("unknown_mcp")
       }
       const saveEmployee = (record: Employee, previous?: Employee) => {
-        if (record.departmentIds.some(id => !departments.has(id))) fail("unknown_department")
-        checkCapabilities(record.skills, record.mcp, previous?.skills, previous?.mcp)
-        if ([...employees.values()].some(e => e.id !== record.id && e.name.toLowerCase() === record.name.toLowerCase()))
-          fail("duplicate_employee_name")
+        validateEmployee(record, previous, employees, departments, cap)
         return people.put(record.id, record)
       }
       const now = Date.now()

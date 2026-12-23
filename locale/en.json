@@ -38,6 +38,16 @@
     "labelDirect": "Direct session",
     "labelProgress": "Progress card",
     "labelReport": "Report",
-    "sections": "Bureau sections"
+    "sections": "Bureau sections",
+    "roomsLoading": "Loading project groups…",
+    "roomsEmpty": "No groups yet. Ask {coordinator} in a conversation to create a group in {room}.",
+    "roomTitle": "Group title",
+    "roomRename": "Rename",
+    "roomCancel": "Cancel",
+    "roomWorkspace": "Workspace",
+    "roomOwner": "Conversation with {coordinator}",
+    "roomOpenOwner": "Open conversation",
+    "roomParticipants": "Participants",
+    "roomNoParticipants": "No participants yet."
   }
 }

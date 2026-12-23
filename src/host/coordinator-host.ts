@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { coordinatorPath, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
-import type { BureauStorage } from "./bureau-storage.js"
-import { CoordinatorError, createCoordinator, decodeBindings, decodeLabels } from "./coordinator.js"
+import type { createBureau } from "./bureau.js"
+import { installRoomTools } from "./room-tools.js"
+import { CoordinatorError, coordinatorBindings, createCoordinator, decodeLabels } from "./coordinator.js"
 import { createVersionedStore } from "./storage.js"
 
 interface Agent {
@@ -32,19 +33,27 @@ interface CoordinatorContext {
 }
 declare function handlerSignature(req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }): Promise<void>
 
-export function installCoordinator(host: Pick<CoordinatorContext, "inject">, storage: () => Promise<BureauStorage>) {
+export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bureau: ReturnType<typeof createBureau>) {
   host.inject(["agents", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
+    const { storage } = bureau
     const state = (key: string) => ({
       get: async () => (await storage()).state(key).get(),
       set: async (value: unknown) => (await storage()).state(key).set(value),
     })
-    const bindings = createVersionedStore(state("coordinator-bindings"), { version: 1, initial: () => [], decode: decodeBindings })
+    const bindings = coordinatorBindings(storage)
     const labels = createVersionedStore(state("labels"), { version: 1, initial: () => ({}), decode: decodeLabels })
     const pending = new Set<string>()
     let prompt: string
     const facade = createCoordinator({
       bindings, labels,
       workspaces: async () => ctx.workspaceRegistry.list().map(({ path, title }) => ({ path, name: title })),
+      async roomCounts() {
+        const counts = new Map<string, number>()
+        for (const { ownerSessionId } of await (await bureau.rooms()).list()) {
+          counts.set(ownerSessionId, (counts.get(ownerSessionId) ?? 0) + 1)
+        }
+        return counts
+      },
       sessions: {
         async create(cwd) {
           const workspace = ctx.workspaceRegistry.list().find(item => item.path === cwd)
@@ -81,15 +90,7 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, sto
       })
       let undoTool: () => void
       try {
-        undoTool = agent.ctx.tools.register({
-          name: "bureau_toolset", description: "List the registered workspaces available to Bureau.",
-          parameters: { type: "object", additionalProperties: false, properties: {} },
-          output: { schema: { type: "string" }, render: (text: string) => [{ type: "text", text }] },
-          async execute() {
-            if (!await facade.binding(agent.id)) return JSON.stringify({ code: "unknown_caller" })
-            return JSON.stringify({ workspaces: await facade.workspaces() })
-          },
-        })
+        undoTool = installRoomTools(agent, bureau)
       } catch (error) { undoPrompt(); throw error }
       register.set(agent, () => { undoTool(); undoPrompt() })
     }
