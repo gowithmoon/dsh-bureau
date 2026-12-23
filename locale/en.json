@@ -1,0 +1,18 @@
+{
+  "meta": {
+    "title": "Bureau",
+    "description": "Open Bureau from the sidebar to see its five sections. Team features are not available yet."
+  },
+  "panel": {
+    "title": "Bureau",
+    "conversation": "Conversations",
+    "room": "Project groups",
+    "employee": "Employees",
+    "department": "Departments",
+    "settings": "Settings",
+    "placeholder": "These sections are not available yet.",
+    "loading": "Checking whether Bureau is ready…",
+    "unavailable": "Bureau is not ready. Try again, or check its status in Plugins if the problem persists.",
+    "retry": "Retry"
+  }
+}

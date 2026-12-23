@@ -1,0 +1,18 @@
+{
+  "meta": {
+    "title": "Bureau",
+    "description": "从侧栏打开 Bureau 可查看五个栏目；团队协作功能尚未开放。"
+  },
+  "panel": {
+    "title": "Bureau",
+    "conversation": "对话",
+    "room": "项目组",
+    "employee": "员工",
+    "department": "部门",
+    "settings": "设置",
+    "placeholder": "这些栏目尚未开放。",
+    "loading": "正在检查 Bureau 是否就绪…",
+    "unavailable": "Bureau 尚未就绪。请重试；如果问题持续，请在插件管理中检查状态。",
+    "retry": "重试"
+  }
+}
