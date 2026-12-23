@@ -254,7 +254,12 @@ export function createRooms(deps: Dependencies) {
       if (batch) await deliver({ room: find(roomId), target, reason: batch.reason,
         author: { senderKind: batch.senderKind, senderName: batch.senderName ?? undefined } })
     },
-    taskSession: (sessionId: string) => membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId))),
+    async taskSession(sessionId: string) {
+      // DSH awaits agent/created while a direct open can hold its queue.
+      // Unbound agents have no task scope to restore; do not wait for directory deletion.
+      if (!sessions.get(sessionId)) return
+      return membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId)))
+    },
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
     canDispatch,

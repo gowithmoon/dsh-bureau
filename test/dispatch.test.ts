@@ -7,6 +7,7 @@ import { memoryBureauStorage } from "../src/host/bureau-storage.js"
 import { coordinatorBindings, coordinatorLabels } from "../src/host/coordinator.js"
 import { createDirectory } from "../src/host/directory.js"
 import { createMemberAttachment } from "../src/host/direct-host.js"
+import { createDirect } from "../src/host/direct.js"
 import { openRoomMessages } from "../src/host/room-messages.js"
 import { createRooms } from "../src/host/rooms.js"
 import { installTaskHost } from "../src/host/task-host.js"
@@ -82,8 +83,13 @@ async function fixture() {
     sessions: { flush },
     sessionController: { create, resolveAgent: resolve }, workspaceRegistry: { list: () => workspaces },
   }
+  let deletionReached: (() => void) | undefined
+  const directs = createDirect({ storage, employee: id => state.table("employees", v => v as { disabled: boolean }).get(id),
+    workspaces: () => workspaces.map(item => ({ ...item, title: item.id })),
+    create: (workspaceId, sessionId) => create({ workspaceId, sessionId }), resume: async () => {},
+  })
   const directory = createDirectory({ storage: state, skills: { list: async () => [] }, mcp: { list: async () => [] },
-    onEmployeeDelete: async id => rooms.removeEmployee(id) })
+    async onEmployeeDelete(id) { deletionReached?.(); await directs.removeEmployee(id); await rooms.removeEmployee(id) } })
   const makeRooms = () => createRooms({ storage: state, directory, messages,
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
     isDirect: async id => id === "direct", workspaces: async () => workspaces.map(({ id, path }) => ({ name: id, path })),
@@ -98,7 +104,8 @@ async function fixture() {
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush,
+  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs,
+    atDeletion(callback: () => void) { deletionReached = callback },
     restart() {
       disposeTask()
       messages.close()
@@ -113,6 +120,29 @@ async function fixture() {
     },
   }
 }
+
+it("completes member deletion while native direct creation awaits the task lifecycle listener", async () => {
+  const { bureau, directs, employeeId, create, listeners, atDeletion } = await fixture()
+  let start!: () => void, release!: () => void
+  const entered = new Promise<void>(resolve => { start = resolve })
+  const deleting = new Promise<void>(resolve => { release = resolve })
+  atDeletion(release)
+  create.mockImplementationOnce(async ({ sessionId }) => {
+    start()
+    await deleting
+    await listeners["agent/created"]?.({ agent: nativeAgent(sessionId, "/one").agent })
+    return { sessionId, agentPreset: "default" }
+  })
+  const opening = directs.open(employeeId, "one")
+  await entered
+  const directory = await bureau.directory()
+  const deletion = directory.execute({ action: "employee.delete", id: employeeId, confirmed: true })
+  const [{ sessionId }] = await Promise.all([opening, deletion])
+  expect(sessionId).toBeTruthy()
+  expect(await directs.binding(sessionId!)).toBeUndefined()
+  expect(await directs.wasMember(sessionId!)).toBe(true)
+  await expect(directs.open(employeeId)).rejects.toMatchObject({ code: "unknown_employee" })
+}, 1000)
 
 it("creates one native task session per room and employee, including simultaneous first mentions", async () => {
   const { rooms, room, employeeId, agents, create, owner, direct } = await fixture()
