@@ -1,0 +1,155 @@
+import { afterEach, expect, it, vi } from "vitest"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createBureau } from "../src/host/bureau.js"
+import { memoryBureauStorage } from "../src/host/bureau-storage.js"
+import { coordinatorBindings, coordinatorLabels } from "../src/host/coordinator.js"
+import { createDirectory } from "../src/host/directory.js"
+import { createMemberAttachment } from "../src/host/direct-host.js"
+import { openRoomMessages } from "../src/host/room-messages.js"
+import { createRooms } from "../src/host/rooms.js"
+import { installTaskHost } from "../src/host/task-host.js"
+
+type Host = Parameters<Parameters<typeof installTaskHost>[0]['inject']>[1] extends (host: infer H) => void ? H : never
+type Agent = ReturnType<Host['agents']['list']>[number]
+type Guard = Parameters<Agent['ctx']['tools']['guard']>[0]
+interface Tool { name: string; execute(args: unknown, exec: { agent: Agent }): Promise<string> }
+const cleanup: (() => void)[] = []
+afterEach(() => { for (const undo of cleanup.splice(0).reverse()) undo() })
+
+function nativeAgent(id: string, cwd: string) {
+  const tools = new Map<string, Tool>()
+  const guards = new Set<Guard>()
+  const sections = new Set<string>()
+  const agent: Agent = { id, session: { header: { id, cwd } }, followup: vi.fn(), ctx: {
+    tools: {
+      register(options) { const tool = options as Tool; tools.set(tool.name, tool); return () => { tools.delete(tool.name) } },
+      getAll: () => [], restrict: () => () => {},
+      guard(check) { guards.add(check); return () => { guards.delete(check) } },
+    },
+    on: () => () => {},
+    systemPrompt: { section({ name }) { sections.add(name); return () => { sections.delete(name) } } },
+  } }
+  return { agent, tools, sections, check(name: string) {
+    return [...guards].map(guard => guard({ name, arguments: {}, agent })).find(Boolean)?.info.code
+  } }
+}
+
+async function fixture() {
+  const temp = mkdtempSync(join(tmpdir(), "bureau-dispatch-"))
+  cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
+  const messages = openRoomMessages(join(temp, "messages.db"))
+  cleanup.push(() => messages.close())
+  const state = memoryBureauStorage()
+  const storage = async () => state
+  const bindings = coordinatorBindings(storage)
+  await bindings.update(() => [{ kind: "coordinator", sessionId: "owner", workspace: { path: "/one", name: "One" }, preset: "default", createdAt: 1 }])
+  await coordinatorLabels(storage).update(() => ({ room: "项目区", report: "回执" }))
+  const workspaces = [{ id: "one", path: "/one" }, { id: "two", path: "/two" }]
+  const owner = nativeAgent("owner", "/one")
+  const direct = nativeAgent("direct", "/one")
+  const agents = new Map([["owner", owner], ["direct", direct]])
+  const listeners: Partial<Record<"agent/created" | "agent/disposed", (event: { agent: Agent }) => void | Promise<undefined>>> = {}
+  const member = createMemberAttachment({ effect: acquire => cleanup.push(acquire()), get: () => undefined }, storage)
+  const create = vi.fn<Host["sessionController"]["create"]>(async ({ workspaceId, sessionId }) => {
+    const item = nativeAgent(sessionId, workspaces.find(workspace => workspace.id === workspaceId)!.path)
+    agents.set(sessionId, item)
+    await listeners["agent/created"]?.({ agent: item.agent })
+    return { sessionId, agentPreset: "default" }
+  })
+  const resolve = vi.fn<Host["sessionController"]["resolveAgent"]>(async id => {
+    const item = agents.get(id)
+    return item ? { agent: item.agent } : { error: new Error("not found") }
+  })
+  const host: Host = {
+    inject: (_deps, apply) => apply(host), effect: acquire => cleanup.push(acquire()),
+    on: (event, callback) => { listeners[event] = callback },
+    agents: { list: () => [...agents.values()].map(item => item.agent) },
+    sessionController: { create, resolveAgent: resolve }, workspaceRegistry: { list: () => workspaces },
+  }
+  const directory = createDirectory({ storage: state, skills: { list: async () => [] }, mcp: { list: async () => [] },
+    onEmployeeDelete: async id => rooms.removeEmployee(id) })
+  const rooms = createRooms({ storage: state, directory, messages,
+    isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
+    isDirect: async id => id === "direct", workspaces: async () => workspaces.map(({ id, path }) => ({ name: id, path })),
+    wake: request => task.wake(request), onTaskRemoved: id => task.release(id),
+  })
+  const bureau = createBureau({ storage: { ready: async () => true } }, {
+    storage, attachMember: member.attach, directory: async () => directory, rooms: async () => rooms,
+  })
+  const task = installTaskHost(host, bureau)
+  const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const employeeId = lin!.id
+  const facade = await bureau.rooms()
+  const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
+  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners }
+}
+
+it("creates one native task session per room and employee, including simultaneous first mentions", async () => {
+  const { rooms, room, employeeId, agents, create, owner, direct } = await fixture()
+  const other = await rooms.create("owner", { title: "Other", workspacePath: "/two", participantIds: [employeeId] })
+  expect(create).not.toHaveBeenCalled()
+  const ping = (id: string) => rooms.postUserMessage(id, { content: "PRIVATE MESSAGE", mentions: [employeeId] })
+  expect(await Promise.all([ping(room.id), ping(room.id)])).toMatchObject([{ notified: [employeeId] }, { notified: [employeeId] }])
+  expect((await ping(other.id)).notified).toEqual([employeeId])
+  expect(create.mock.calls.map(([input]) => input.workspaceId)).toEqual(["one", "two"])
+  const [task, another] = create.mock.calls.map(([{ sessionId }]) => agents.get(sessionId)!)
+  expect(task!.agent.id).not.toBe(another!.agent.id)
+  expect(task!.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [
+    { type: "text", text: expect.stringContaining("项目区「Release」点名了你") },
+  ] }))
+  expect(JSON.stringify(vi.mocked(task!.agent.followup).mock.calls)).not.toContain("PRIVATE MESSAGE")
+  expect(owner.agent.followup).not.toHaveBeenCalled()
+  expect(direct.agent.followup).not.toHaveBeenCalled()
+  await expect(rooms.readRoom(direct.agent.id, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
+  await expect(rooms.readRoom(task!.agent.id, other.id, {})).rejects.toMatchObject({ code: "forbidden" })
+})
+
+it("restores task tools with the same member restrictions and routes a report back to its owner", async () => {
+  const { bureau, rooms, room, employeeId, owner, direct, agents, create, listeners } = await fixture()
+  const mention = { content: "First dispatch", mentions: [employeeId] }
+  await rooms.postUserMessage(room.id, mention)
+  const id = create.mock.calls[0]![0].sessionId
+  const original = agents.get(id)!
+  await listeners["agent/disposed"]?.({ agent: original.agent })
+  const task = nativeAgent(id, "/one")
+  agents.set(id, task)
+  await listeners["agent/created"]?.({ agent: task.agent })
+  expect(original.tools.size).toBe(0)
+  expect([...task.tools.keys()].sort()).toEqual(["bureau_read_room", "bureau_send_message"])
+  expect(task.check("ask_user_question")).toBe("UNKNOWN_TOOL")
+  expect(task.check("mcp__unassigned__tool")).toBe("unknown_mcp")
+  expect(direct.tools.size).toBe(0)
+  const read = task.tools.get("bureau_read_room")!
+  const send = task.tools.get("bureau_send_message")!
+  expect(JSON.parse(await read.execute({ roomId: room.id }, { agent: task.agent }))).toMatchObject({
+    messages: [{ content: mention.content }],
+  })
+  expect(JSON.parse(await send.execute({ roomId: room.id, kind: "report", content: "REPORT BODY" }, { agent: task.agent })))
+    .toMatchObject({ notified: ["coordinator"] })
+  expect(owner.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [
+    { type: "text", text: expect.stringContaining("Lin在项目区「Release」发来回执") },
+  ] }))
+  expect(JSON.stringify(vi.mocked(owner.agent.followup).mock.calls)).not.toContain("REPORT BODY")
+  await (await bureau.directory()).setEmployees([{ id: employeeId, disabled: true }])
+  expect(task.check("bureau_send_message")).toBe("disabled_employee")
+  expect((await rooms.postUserMessage(room.id, mention)).notified).toEqual([])
+  expect(task.agent.followup).not.toHaveBeenCalled()
+  await (await bureau.directory()).execute({ action: "employee.delete", id: employeeId, confirmed: true })
+  expect(task.tools.size).toBe(0)
+  expect(agents.get(id)).toBe(task)
+  expect(create).toHaveBeenCalledTimes(1)
+})
+
+it("returns a warning for a missing owner or failed followup without losing either message", async () => {
+  const { rooms, room, owner, agents } = await fixture()
+  agents.delete("owner")
+  expect(await rooms.postUserMessage(room.id, { content: "One" })).toMatchObject({ seq: 1, notified: [],
+    warnings: [{ target: "coordinator", code: "session_unavailable" }] })
+  agents.set("owner", owner)
+  vi.mocked(owner.agent.followup).mockImplementation(() => { throw new Error("delivery failed") })
+  expect(await rooms.postUserMessage(room.id, { content: "Two" })).toMatchObject({ seq: 2, notified: [],
+    warnings: [{ target: "coordinator", code: "wake_failed" }] })
+  expect((await rooms.readMessages(room.id, {})).messages.map(item => item.content)).toEqual(["One", "Two"])
+})
