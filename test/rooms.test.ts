@@ -50,9 +50,11 @@ it("returns a successful HTTP send before delivery finishes and exposes a later 
   if (!address || typeof address === "string") throw new Error("Expected TCP address")
   const url = `http://127.0.0.1:${address.port}/api/bureau/rooms`
   try {
-    const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(700),
-      headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" },
-      body: JSON.stringify({ action: "send", roomId: room.id, content: "Save first", mentions: ["coordinator"] }) })
+    const post = (body: string) => fetch(url, { method: "POST", signal: AbortSignal.timeout(700),
+      headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" }, body })
+    expect((await post("{")).status).toBe(400)
+    expect((await post(JSON.stringify({ content: "字".repeat(70_000) }))).status).toBe(413)
+    const response = await post(JSON.stringify({ action: "send", roomId: room.id, content: "Save first", mentions: ["coordinator"] }))
     expect(response.status).toBe(201)
     expect(await response.json()).toEqual({ messageId: expect.any(String), seq: 1 })
     expect(await (await fetch(`${url}?id=${room.id}&view=messages`)).json()).toMatchObject({
