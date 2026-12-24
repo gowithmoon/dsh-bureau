@@ -30,6 +30,7 @@
     "labelHelp": "修改后，从下一回合起生效，包括已有对话。",
     "save": "保存",
     "reset": "恢复默认",
+    "resetLabel": "恢复{label}默认叫法",
     "saved": "叫法已保存。",
     "labelCoordinator": "协调者",
     "labelEmployee": "成员",
