@@ -41,6 +41,42 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
   return { open, close, storage, sql }
 }
 
+it("lists an employee's current task sessions and progress, including archived and not-yet-awakened rooms", async () => {
+  const wake = vi.fn(), onChange = vi.fn()
+  const bureau = fixture(undefined, wake, onChange).open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [lin, sam] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }, { name: "Sam" }])
+  const launch = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [lin!.id, sam!.id] })
+  await rooms.setProgress("coordinator-a", launch.id, [
+    { title: "Start", status: "running" }, { title: "Approval", status: "blocked", detail: "Owner only needs a summary here" },
+  ])
+  await rooms.bindRoomSession(launch.id, lin!.id, "task-a")
+  await rooms.bindRoomSession(launch.id, sam!.id, "task-b")
+  await rooms.archive(launch.id)
+  const review = await rooms.create("coordinator-b", { title: "Review", workspacePath: "/registered", participantIds: [lin!.id] })
+  await rooms.create("coordinator-a", { title: "Unrelated", workspacePath: "/registered", participantIds: [sam!.id] })
+  onChange.mockClear()
+  const sessions = await bureau.employeeTaskSessions(lin!.id)
+  expect(sessions).toHaveLength(2)
+  expect(sessions).toEqual(expect.arrayContaining([
+    { roomId: launch.id, title: "Launch", archived: true, sessionId: "task-a", current: { title: "Approval", status: "blocked" } },
+    { roomId: review.id, title: "Review", archived: false, sessionId: null, current: null },
+  ]))
+  expect(onChange).not.toHaveBeenCalled()
+  expect(wake).not.toHaveBeenCalled()
+})
+
+it("reports an employee deleted from the directory as unknown in the task sessions query", async () => {
+  const bureau = fixture().open()
+  const directory = await bureau.directory()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await directory.setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  await rooms.bindRoomSession(room.id, member!.id, "task-a")
+  await directory.execute({ action: "employee.delete", id: member!.id, confirmed: true })
+  await expect(bureau.employeeTaskSessions(member!.id)).rejects.toMatchObject({ code: "unknown_employee" })
+})
+
 it("reports a task turn failure with only a safe reason and wakes the owning coordinator", async () => {
   const wake = vi.fn().mockResolvedValue(undefined)
   const bureau = fixture(undefined, wake).open()

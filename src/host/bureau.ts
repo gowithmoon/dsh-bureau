@@ -38,6 +38,9 @@ export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, 
     async sessionProgress(sessionId: string) {
       return (await (modules?.rooms ?? unavailable)()).sessionProgress(sessionId)
     },
+    async employeeTaskSessions(employeeId: string | null) {
+      return (await (modules?.rooms ?? unavailable)()).employeeTaskSessions(employeeId)
+    },
     async sessionRoles() {
       const [store, rooms] = await Promise.all([(modules?.storage ?? unavailable)(), (modules?.rooms ?? unavailable)()])
       return readSessionRoles(store, rooms.taskBindings)

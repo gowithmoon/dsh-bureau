@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto"
 import { maxMessageChars, progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
 import type { Workspace } from "../shared/coordinator.js"
+import type { EmployeeTaskSession } from "../shared/employee-task-sessions.js"
 import type { BureauStorage } from "./bureau-storage.js"
 import type { createDirectory } from "./directory.js"
 import { decodeDepartment, decodeEmployee } from "./directory-validation.js"
 import type { openRoomMessages } from "./room-messages.js"
 import { serialQueue, StorageError } from "./storage.js"
 import type { WakeWarning } from "../shared/rooms.js"
-import { planRoomWakes, type RoomWakeTarget } from "../shared/room-rules.js"
+import { planRoomWakes, summarizeProgress, type RoomWakeTarget } from "../shared/room-rules.js"
 import { memberHistory } from "./member-history.js"
 
 const messages = {
@@ -354,6 +355,19 @@ export function createRooms(deps: Dependencies) {
       return membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId)))
     },
     taskBindings: () => taskRecords().map(({ sessionId, employeeId }) => ({ sessionId, employeeId })),
+    employeeTaskSessions: (employeeId: string | null): Promise<EmployeeTaskSession[]> => membership(async () => {
+      if (!isId(employeeId)) throw new RoomError("invalid_input")
+      if (employees.get(employeeId)?.id !== employeeId) throw new RoomError("unknown_employee")
+      const bindings = new Map(taskRecords().filter(row => row.employeeId === employeeId).map(row => [row.roomId, row]))
+      return Promise.all(records().filter(room => room.participantIds.includes(employeeId))
+        .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+        .map(async ({ id, title, archived }) => {
+          const binding = await verifiedTask(bindings.get(id))
+          const { current } = summarizeProgress(readProgress(id)?.steps ?? [])
+          return { roomId: id, title, archived, sessionId: binding?.sessionId ?? null,
+            current: current && { title: current.title, status: current.status } }
+        }))
+    }),
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
     canDispatch,
