@@ -4,6 +4,7 @@ import type en from "./directory.en.json"
 import { watchEmployeeTaskSessions, type TaskSessionsState } from "./employee-task-sessions-request.js"
 import { PageLoadFailure } from "./page-status.js"
 import { StepIcon } from "./room-inspector.js"
+import { button, EmptyState } from "./workbench-controls.js"
 
 const h = React.createElement
 type Translate = (key: keyof typeof en, values?: Record<string, string | number>) => string
@@ -50,10 +51,9 @@ export function EmployeeTaskSessions({ employeeId, t, initialFocus, open, busy, 
           h(StepIcon, { status: current.status }), t(`taskStep_${current.status}`, { title: current.title }))
           : h("span", { className: "bureau-task-session-step bureau-control-note" }, t("taskSessionNoStep"))),
       !sessionId ? h("span", { className: "bureau-task-session-action bureau-control-note" }, t(former ? "taskSessionNeverAwakened" : "taskSessionNotAwakened"))
-        : open && h("button", { type: "button", className: "bureau-button bureau-task-session-action",
+         : open && button(opening === sessionId ? t("openingDirect") : t(failed ? "retry" : "taskSessionOpen"), { className: "bureau-task-session-action",
           "aria-disabled": (busy || !!opening) || undefined, "aria-label": t(failed ? "taskSessionRetryFor" : "taskSessionOpenFor", { title }),
-          onClick: () => { void openSession(sessionId) } },
-        opening === sessionId ? t("openingDirect") : t(failed ? "retry" : "taskSessionOpen")),
+           onClick: () => { void openSession(sessionId) } }),
       failed && h("p", { className: "bureau-employee-error bureau-task-session-feedback", role: "alert" }, t("directFailed")))
   }
   return h("section", { className: "bureau-task-sessions", "aria-labelledby": titleId },
@@ -66,5 +66,5 @@ export function EmployeeTaskSessions({ employeeId, t, initialFocus, open, busy, 
     } }),
     result?.kind === "loaded" && (result.sessions.length
       ? h("ul", null, result.sessions.map(row))
-      : h("p", { className: "bureau-control-note" }, t("taskSessionsEmpty"))))
+       : h(EmptyState, { className: "bureau-control-note", message: t("taskSessionsEmpty") })))
 }

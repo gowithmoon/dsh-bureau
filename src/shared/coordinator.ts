@@ -4,7 +4,7 @@ export type Labels = Record<typeof labelKeys[number], string>
 export const labelLimit = 40
 export const defaultLabels = {
   zh: { coordinator: "秘书长", employee: "员工", department: "部门", room: "项目组", direct: "单聊", progress: "进度", report: "汇报" },
-  en: { coordinator: "Coordinator", employee: "Employees", department: "Departments", room: "Project groups", direct: "Direct chat", progress: "Progress", report: "Report" },
+  en: { coordinator: "Coordinator", employee: "Employee", department: "Department", room: "Project group", direct: "Direct chat", progress: "Progress", report: "Report" },
 } satisfies Record<"zh" | "en", Labels>
 
 export interface Workspace { path: string; name: string }

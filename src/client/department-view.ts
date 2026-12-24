@@ -2,12 +2,22 @@ import { directoryNameLimit } from "../shared/directory.js"
 import type { DefaultField, DepartmentInput, DepartmentView, DirectoryCommand, EmployeeView } from "../shared/directory.js"
 import { changedDirectoryFields } from "./directory-diff.js"
 
-const palette = ["", "#3d6fd6", "#c2611f", "#2f8f6b", "#8a6a12", "#b03a64", "#4f7a8c", "#5e7f2e", "#7a5bb5"]
+const colorEntries = [
+  ["", "noColor"], ["#3d6fd6", "blueColor"], ["#c2611f", "orangeColor"], ["#2f8f6b", "greenColor"],
+  ["#8a6a12", "ochreColor"], ["#b03a64", "roseColor"], ["#4f7a8c", "blueGrayColor"],
+  ["#5e7f2e", "oliveColor"], ["#7a5bb5", "purpleColor"],
+] as const
+const colorNames = new Map<string, typeof colorEntries[number][1]>(colorEntries)
+const palette = [...colorNames.keys()]
+
+export function departmentColorName(color = "") {
+  return colorNames.get(color.toLowerCase()) ?? "customColor"
+}
 
 export function departmentColors(saved?: string): readonly string[] {
   if (!saved) return palette
   // Offer the original value, including its casing, without displaying duplicate swatches.
-  return palette.includes(saved.toLowerCase()) ? palette.map(color => color === saved.toLowerCase() ? saved : color)
+  return departmentColorName(saved) !== "customColor" ? palette.map(color => color === saved.toLowerCase() ? saved : color)
     : [...palette, saved]
 }
 
@@ -38,14 +48,14 @@ export function initialDefaultRecipients(id: string, employees: readonly Member[
   return employees.filter(employee => employee.departmentIds.includes(id)).map(employee => employee.id)
 }
 
-export function prepareDefaultReplacement(id: string, employees: readonly Member[], selected: readonly string[], fields: readonly string[]) {
+export function prepareDefaultReplacement<E extends Member>(id: string, employees: readonly E[], selected: readonly string[], fields: readonly string[]) {
   const recipients = employees.filter(employee => selected.includes(employee.id))
   const checked = defaultFields.filter(field => fields.includes(field))
   if (!recipients.length || !checked.length) return undefined
   const command: Extract<DirectoryCommand, { action: "department.apply" }> = {
     action: "department.apply", id, employeeIds: recipients.map(employee => employee.id), fields: checked, confirmed: true,
   }
-  return { command, names: recipients.map(employee => employee.name) }
+  return { command, recipients }
 }
 
 type DepartmentSource = Pick<DepartmentView, "id" | "builtin">

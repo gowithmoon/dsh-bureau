@@ -1,5 +1,6 @@
 import * as React from "react"
 import type en from "../../locale/en.json"
+import { labelLimit } from "../shared/coordinator.js"
 
 export { coordinatorRequest } from "./coordinator-request.js"
 
@@ -20,6 +21,7 @@ export function useRequest(t: Translate) {
     finally { active.current = null; if (!controller.signal.aborted) setBusy(false) }
   }
   const messages: Record<string, keyof typeof en.panel> = { no_workspaces: "noWorkspaces", invalid_workspace: "invalidWorkspace",
-    session_not_found: "sessionNotFound", open_failed: "openFailed", invalid_labels: "nameInvalid" }
-  return { run, busy, error: error && t(messages[error.message] ?? "failed"), clearError: () => setError(null) }
+    session_not_found: "sessionNotFound", open_failed: "openFailed" }
+  const message = error && (error.message === "invalid_labels" ? t("nameInvalid", { limit: labelLimit }) : t(messages[error.message] ?? "failed"))
+  return { run, busy, error: message, errorCode: error?.message, clearError: () => setError(null) }
 }

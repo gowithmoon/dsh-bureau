@@ -4,15 +4,17 @@ import type { DirectorySnapshot } from "../shared/directory.js"
 import { maxMessageChars, roomsPath, type RoomDetails } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import type { RoomThreadMemory } from "./room-activity.js"
+import { RoomAvatar } from "./room-avatar.js"
 import { previewRoomWake, roomMentionQuery } from "./room-message-view.js"
 import { useRoomEscapeLayer } from "./room-escape-context.js"
 import { editRoomDraft, sendRoomDraft, type Draft, type DraftEdit, type SendError } from "./room-send.js"
+import { button } from "./workbench-controls.js"
 
 const h = React.createElement
 
-export function RoomComposer({ detail, labels, t, language, directory, memory, onSent }: {
+export function RoomComposer({ detail, labels, t, language, directory, memory, onSent, onArchived }: {
   detail: RoomDetails; labels: Labels; t: Translate; language: string; directory?: DirectorySnapshot
-  memory: RoomThreadMemory; onSent(): void
+  memory: RoomThreadMemory; onSent(): void; onArchived(): void
 }) {
   const { room, participants } = detail
   const [draft, setDraft] = React.useState(memory.draft)
@@ -52,7 +54,7 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
 
   function updateDraft(next: Draft) { memory.draft = next; setDraft(next) }
   function closeOptions() { setCaret(undefined); setHighlight(-1) }
-  const people = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
+  const people: RoomDetails["participants"] = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
   const peopleNames = new Map(people.map(person => [person.id, person.name]))
   const statuses = new Map(directory?.employees.map(person => [person.id, person.disabled]))
   const mentions = draft.mentions.map(({ id }) => id)
@@ -96,7 +98,8 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
       const result = await sendRoomDraft(new URL(roomsPath, document.baseURI), room.id, draft,
         AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
       if (!controller.signal.aborted) {
-        if (result.error) setSendError(result.error)
+        if (result.error === "messageRoomArchived") onArchived()
+        else if (result.error) setSendError(result.error)
         else { updateDraft(result.draft); onSent() }
       }
     } finally { pending.current = undefined; if (!controller.signal.aborted) setSending(false) }
@@ -121,13 +124,15 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
 
   const overLimit = draft.text.length > maxMessageChars
   const visibleError = overLimit ? "messageTooLong" : sendError
-  return h("form", { ref: form, className: "bureau-room-compose", onSubmit: event => void send(event) },
+  return h("form", { ref: form, className: "bureau-room-compose", hidden: room.archived, onSubmit: event => void send(event) },
     !!options.length && h("ul", { id: listId, className: "bureau-room-mentions", role: "listbox", "aria-label": t("messageMention") },
       options.map((person, index) => h("li", { key: person.id, id: optionId(index), role: "option", "aria-selected": index === active },
         h("button", { type: "button", tabIndex: -1, onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => event.preventDefault(),
           onClick: () => insertMention(person.id, person.name) },
-        h("strong", null, `@${person.name}`),
-        h("span", null, [person.title, ...person.departments, statuses.get(person.id) ? t("messageDisabled") : ""].filter(Boolean).join(" · ")))))),
+         h(RoomAvatar, { name: person.name, kind: person.id === "coordinator" ? "coordinator" : "employee", color: person.color }),
+         h("strong", null, `@${person.name}`),
+         h("span", { className: "bureau-room-mention-meta" },
+           [person.title, ...person.departments, statuses.get(person.id) ? t("messageDisabled") : ""].filter(Boolean).join(" · ")))))),
     h("textarea", { ref: input, rows: 3, value: draft.text, readOnly: sending, "aria-label": t("messageDraft"),
       "aria-describedby": visibleError ? `${hintId} ${errorId}` : hintId, "aria-invalid": overLimit || undefined,
       "aria-autocomplete": "list", "aria-controls": options.length ? listId : undefined,
@@ -142,11 +147,11 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
       onPointerDown: closeOptions, onBlur: closeOptions, onKeyDown,
     }),
     visibleError && h("p", { id: errorId, className: "bureau-room-send-error", role: "alert" },
-      t(visibleError, { limit: maxMessageChars.toLocaleString(language) })),
+      t(visibleError, { ...labels, limit: maxMessageChars.toLocaleString(language) })),
     h("div", { className: "bureau-room-compose-bar" },
       h("span", { id: hintId, className: "bureau-room-wake-preview" }, wakeText,
         !!disabledNames?.length && h("span", null, " · ", new Intl.ListFormat(language).format(disabledNames))),
       h("kbd", { className: "bureau-room-send-key" }, "Ctrl / ⌘ ↵"),
-      h("button", { type: "submit", className: "bureau-button bureau-room-send", disabled: sending || !draft.text.trim(),
-        "aria-keyshortcuts": "Control+Enter Meta+Enter" }, t(sending ? "messageSending" : "messageSend"))))
+      button(t(sending ? "messageSending" : "messageSend"), { type: "submit", className: "bureau-room-send",
+        disabled: sending || !draft.text.trim(), "aria-keyshortcuts": "Control+Enter Meta+Enter" })))
 }

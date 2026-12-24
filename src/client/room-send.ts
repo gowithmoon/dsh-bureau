@@ -4,7 +4,17 @@ import { hasRoomMentionBoundaries } from "./room-message-view.js"
 interface Mention { id: string; start: number; end: number }
 export interface Draft { text: string; mentions: Mention[] }
 export interface DraftEdit { text: string; start: number; end: number; kind: string }
-export type SendError = "messageTooLong" | "messageSendFailed"
+const refusalMessages = new Map([
+  ["message_too_long", "messageTooLong"],
+  ["room_archived", "messageRoomArchived"],
+  ["invalid_input", "messageInvalidInput"],
+  ["unknown_room", "messageUnknownRoom"],
+  ["forbidden", "messageForbidden"],
+  ["not_participant", "messageNotParticipant"],
+  ["unknown_caller", "messageUnknownCaller"],
+  ["disabled_employee", "messageDisabledEmployee"],
+] as const)
+export type SendError = NonNullable<ReturnType<typeof refusalMessages.get>> | "messageRejected" | "messageSendFailed"
 type SendResult = { draft: Draft; error?: SendError }
 
 export function editRoomDraft(previous: Draft, text: string, edit: DraftEdit | undefined): Draft {
@@ -35,8 +45,14 @@ export async function sendRoomDraft(url: URL, roomId: string, draft: Draft, sign
       body: JSON.stringify({ action: "send", roomId, content: draft.text,
         mentions: [...new Set(draft.mentions.map(mention => mention.id))] }),
     })
-    if (response.ok) return { draft: { text: "", mentions: [] } }
-    if ((await response.json())?.code === "message_too_long") return { draft, error: "messageTooLong" }
+    const body = await response.json()
+    if (response.ok) {
+      if (typeof body?.messageId === "string" && body.messageId && Number.isSafeInteger(body.seq) && body.seq > 0)
+        return { draft: { text: "", mentions: [] } }
+    } else if (typeof body?.code === "string" && body.code) {
+      // The host can fail after appending, so this is not a definitive refusal.
+      if (body.code !== "operation_failed") return { draft, error: refusalMessages.get(body.code) ?? "messageRejected" }
+    }
   } catch { /* Network failures and invalid error responses both leave the draft intact. */ }
   return { draft, error: "messageSendFailed" }
 }

@@ -40,7 +40,7 @@ ${bureauFeedbackStyles(".bureau-progress-tab")}
 }
 .bureau-progress-tab .bureau-progress-title { max-width: 100%; font-weight: 650; text-align: start; overflow-wrap: anywhere; }
 .bureau-progress-tab .bureau-progress-title:hover { color: var(--dsw-alias-link); text-decoration: underline; }
-.bureau-progress-tab .bureau-progress-fold { display: grid; place-items: center; width: 28px; height: 28px; }
+.bureau-progress-tab .bureau-progress-fold { grid-column: 3; display: grid; place-items: center; width: 28px; height: 28px; }
 .bureau-progress-tab .bureau-progress-fold:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .bureau-progress-tab button:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .bureau-progress-tab .bureau-progress-count { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); font-variant-numeric: tabular-nums; }

@@ -528,6 +528,46 @@ it("does not wake an archived task after restart, and a new mention wakes the re
   expect((await reopened.readRoom(id, room.id, {})).messages.map(item => item.content)).toEqual(["new mention"])
 })
 
+it("does not grant a removed task session access or replay its pending wake after restart", async () => {
+  const { bureau, rooms, room, employeeId, agents, owner, restart } = await fixture()
+  const mention = (content: string) => ({ content, mentions: [employeeId] })
+  await rooms.postUserMessage(room.id, mention("Start work"))
+  const [active] = await bureau.employeeTaskSessions(employeeId)
+  const oldId = active!.sessionId!
+  const { agent: old } = agents.get(oldId)!
+  await expect(rooms.readRoom(oldId, room.id, {})).resolves.toMatchObject({ messages: [{ content: "Start work" }] })
+  expect(old.followup).toHaveBeenCalledTimes(1)
+
+  old.status = "running"
+  await expect(rooms.postUserMessage(room.id, mention("Pending before removal")))
+    .resolves.toMatchObject({ notified: [employeeId] })
+  expect(old.followup).toHaveBeenCalledTimes(1)
+  await rooms.removeEmployee(employeeId)
+
+  // A pending coordinator wake is a positive control for restart recovery.
+  owner.agent.status = "running"
+  await rooms.postUserMessage(room.id, { content: "Pending for the coordinator" })
+  expect(owner.agent.followup).not.toHaveBeenCalled()
+  owner.agent.status = "idle"
+  old.status = "idle"
+  restart()
+  const reopened = await bureau.rooms()
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(1))
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toMatchObject([{ roomId: room.id, sessionId: oldId, former: true }])
+  await expect(reopened.readRoom(oldId, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
+  await expect(reopened.sendMessage(oldId, room.id, { content: "Should not be sent" })).rejects.toMatchObject({ code: "unknown_caller" })
+  expect(old.followup).toHaveBeenCalledTimes(1)
+
+  await reopened.addParticipants(owner.agent.id, room.id, [employeeId])
+  await expect(reopened.postUserMessage(room.id, mention("New assignment"))).resolves.toMatchObject({ notified: [employeeId] })
+  const [replacement] = await bureau.employeeTaskSessions(employeeId)
+  expect(replacement!.sessionId).toEqual(expect.any(String))
+  expect(replacement!.sessionId).not.toBe(oldId)
+  expect(agents.get(replacement!.sessionId!)!.agent.followup).toHaveBeenCalledTimes(1)
+  expect(old.followup).toHaveBeenCalledTimes(1)
+  await expect(reopened.readRoom(oldId, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
+})
+
 it("recovers an unloaded task from its binding without replaying its confirmed wake", async () => {
   const { rooms, room, employeeId, agents, create, resolve, restart } = await fixture()
   const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })

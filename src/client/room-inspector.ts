@@ -3,8 +3,9 @@ import type { Labels } from "../shared/coordinator.js"
 import { summarizeProgress } from "../shared/room-rules.js"
 import type { ProgressCard, ProgressStatus, RoomDetails } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
-import { SessionRoleIcon } from "./session-roles.js"
+import { RoomAvatar } from "./room-avatar.js"
 import { useRoomEscapeLayer } from "./room-escape-context.js"
+import { button, EmptyState, InlineConfirmation } from "./workbench-controls.js"
 
 const h = React.createElement
 const marks: Record<ProgressStatus, string> = {
@@ -29,14 +30,14 @@ function InspectorProgress({ label, progress, t, date, language }: {
   const totalCount = total.toLocaleString(language)
   return h("details", { className: "bureau-room-inspector-panel bureau-room-progress", open: true },
     h("summary", null, h("span", null, label),
-      h("span", { className: "bureau-room-progress-count", "aria-label": t("roomProgressCount", { done: doneCount, total: totalCount }) },
+      total > 0 && h("span", { className: "bureau-room-progress-count", "aria-label": t("roomProgressCount", { done: doneCount, total: totalCount }) },
         `${doneCount}/${totalCount}`)),
     total ? h("ol", { className: "bureau-room-progress-steps" }, progress?.steps.map((step, index) => {
       const prominent = step.status === "running" || step.status === "blocked" || step.status === "failed"
       return h("li", { key: index }, h(StepIcon, { status: step.status, label: prominent ? undefined : t(`progress_${step.status}`) }),
         h("div", null, h("span", null, step.title), prominent && h("span", { className: `bureau-room-progress-state bureau-room-step-${step.status}` },
           t(`progress_${step.status}`)), step.detail && h("p", null, step.detail)))
-    })) : h("p", { className: "bureau-room-list-note" }, t("progressEmpty", { progress: label })),
+    })) : h(EmptyState, { className: "bureau-room-list-note", message: t("progressEmpty", { progress: label }) }),
     progress && h("p", { className: "bureau-room-progress-updated" }, t("roomProgressUpdated", { time: date.format(progress.updatedAt) })))
 }
 
@@ -74,31 +75,25 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
   }
   return h("aside", { id, className: "bureau-room-inspector", "aria-label": t("roomDetails"), "data-bureau-room-inspector": shown },
   h("header", { className: "bureau-room-inspector-header" }, h("h2", null, t("roomDetails")),
-    h("button", { type: "button", ref: closeButton, className: "bureau-button", "aria-label": t("roomCloseDetails"), onClick: close },
-      h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
-        h("path", { d: marks.failed })))),
+    button(h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
+      h("path", { d: marks.failed })), { ref: closeButton, "aria-label": t("roomCloseDetails"), onClick: close })),
   h(InspectorProgress, { label: labels.progress, progress: detail.progress, t, date, language }),
   h("section", { className: "bureau-room-inspector-panel" }, h("h3", null, t("roomParticipants"),
-    h("span", { className: "bureau-room-progress-count" }, (participants.length + 1).toLocaleString(language))),
-    h("ul", { className: "bureau-room-people" },
-      h("li", null, h("span", { className: "bureau-room-avatar bureau-room-avatar-coordinator" },
-        h(SessionRoleIcon, { kind: "coordinator", label: labels.coordinator, decorative: true })), h("strong", null, labels.coordinator)),
-      participants.map(person => h("li", { key: person.id }, h("span", { className: "bureau-room-avatar", "aria-hidden": true,
-        style: person.color ? { "--bureau-room-member-color": person.color } as React.CSSProperties : undefined }, Array.from(person.name)[0]),
-      h("span", null, h("strong", null, person.name), person.title && h("span", { className: "bureau-room-person-title" }, person.title)))))),
+     h("span", { className: "bureau-room-progress-count" }, participants.length.toLocaleString(language))),
+     h("ul", { className: "bureau-room-people" },
+       h("li", null, h(RoomAvatar, { name: labels.coordinator, kind: "coordinator" }), h("strong", null, labels.coordinator)),
+       participants.map(person => h("li", { key: person.id }, h(RoomAvatar, { name: person.name, color: person.color }),
+         h("span", null, h("strong", null, person.name), person.title && h("span", { className: "bureau-room-person-title" }, person.title))))),
+      participants.length === 0 && h(EmptyState, { className: "bureau-room-list-note", message: t("roomParticipantsEmpty", labels) })),
   h("section", { className: "bureau-room-inspector-panel" }, h("h3", null, t("roomInformation")),
     h("dl", { className: "bureau-room-facts" }, h("dt", null, t("roomWorkspace")), h("dd", { className: "bureau-room-workspace" }, room.workspacePath),
       h("dt", null, t("roomCreatedAt")), h("dd", null, h("time", { dateTime: new Date(room.createdAt).toISOString() }, date.format(room.createdAt))))),
   h("footer", { className: "bureau-room-inspector-panel bureau-room-inspector-end" },
-    room.archived ? h("button", { type: "button", className: "bureau-button", disabled: busy, onClick: restore }, t("roomRestore"))
-      : confirming ? h("div", { ref: confirmation, className: "bureau-room-archive-confirm", role: "group", "aria-label": t("roomArchiveConfirm") },
-        h("p", null, t("roomArchiveExplanation", labels)),
-        h("div", null,
-          h("button", { ref: cancelButton, className: "bureau-button", type: "button", "aria-disabled": archivePending || undefined,
-            onClick: () => { if (!archivePending) setConfirmation(false) } }, t("roomCancel")),
-          h("button", { className: "bureau-button bureau-room-danger", type: "button", "aria-disabled": busy || undefined,
-            onClick: () => { if (!busy) archive() } }, t("roomArchiveConfirm"))))
-        : h("button", { ref: archiveButton, type: "button", className: "bureau-button bureau-room-archive", "aria-disabled": busy || undefined,
-          onClick: () => { if (!busy) setConfirmation(true) } }, t("roomArchive")),
+    room.archived ? button(t("roomRestore"), { disabled: busy, onClick: restore })
+      : confirming ? h(InlineConfirmation, { groupRef: confirmation, closeRef: cancelButton,
+        message: t("roomArchiveExplanation", labels), closeLabel: t("roomCancel"), confirmLabel: t("roomArchiveConfirm"),
+        closeDisabled: archivePending, confirmDisabled: busy, onClose: () => setConfirmation(false), onConfirm: archive })
+        : button(t("roomArchive"), { ref: archiveButton, variant: "danger", ghost: true, "aria-disabled": busy || undefined,
+          onClick: () => { if (!busy) setConfirmation(true) } }),
     mutationFailed && h("p", { className: "bureau-room-list-note", role: "alert" }, t("failed"))))
 }

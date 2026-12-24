@@ -13,36 +13,7 @@ export const roomWorkbenchStyles = `
   flex-direction: column;
 }
 .bureau-room-sidebar { border-inline-end: 1px solid var(--dsw-alias-border-l1); }
-.bureau-room-filters {
-  display: flex;
-  flex: none;
-  gap: 2px;
-  margin: 12px;
-  padding: 2px;
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-.bureau-rooms .bureau-room-filters button {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--dsw-radius-xs);
-  background: none;
-  color: var(--dsw-alias-label-secondary);
-  font: var(--dsw-font-xs-13);
-  cursor: pointer;
-}
-.bureau-rooms .bureau-room-filters button[aria-pressed=true] {
-  background: var(--dsw-alias-bg-layer-2);
-  border-color: var(--dsw-alias-border-l2);
-  color: var(--dsw-alias-label-primary);
-  font-weight: 600;
-}
-.bureau-room-filters button span { color: var(--dsw-alias-label-secondary); }
+.bureau-room-filters { margin: 12px; }
 .bureau-room-list { overflow: auto; margin: 0; padding: 0 8px 12px; list-style: none; }
 .bureau-rooms .bureau-room-row {
   display: grid;
@@ -59,7 +30,7 @@ export const roomWorkbenchStyles = `
 }
 .bureau-rooms .bureau-room-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .bureau-rooms .bureau-room-row[aria-current=true] { background: var(--dsw-alias-interactive-bg-active); }
-.bureau-rooms :is(.bureau-room-row, .bureau-room-filters button, summary):focus-visible {
+.bureau-rooms :is(.bureau-room-row, summary):focus-visible {
   outline: 2px solid var(--dsw-alias-link);
   outline-offset: -2px;
 }
@@ -90,13 +61,12 @@ export const roomWorkbenchStyles = `
 .bureau-room-readonly { padding-block: 8px; background: var(--dsw-alias-bg-layer-1); }
 .bureau-room-readonly > span:first-child { flex: 1; }
 .bureau-room-thread > :is(.bureau-inline-status:not(:empty), .bureau-room-list-note) { margin: 6px 24px; }
-.bureau-workbench .bureau-rooms .bureau-room-rename-trigger { border-color: transparent; background: none; padding: 4px; }
-.bureau-workbench .bureau-rooms .bureau-room-rename-trigger:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.bureau-workbench .bureau-rooms .bureau-room-rename-trigger { padding: 4px; }
 .bureau-room-rename { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 120px; }
 .bureau-rooms .bureau-room-rename .bureau-input { flex: 1 1 120px; width: auto; min-width: 0; }
 .bureau-room-timeline { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 14px 24px 20px; overflow-wrap: anywhere; }
 .bureau-rooms .bureau-room-timeline:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
-.bureau-room-older { display: block; margin: 0 auto 8px; }
+.bureau-room-older { display: flex; justify-content: center; margin-block-end: 8px; }
 .bureau-room-message-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .bureau-room-day, .bureau-room-system-message, .bureau-room-messages-empty {
   text-align: center; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12);
@@ -113,10 +83,12 @@ export const roomWorkbenchStyles = `
 .bureau-room-message-meta strong { color: var(--dsw-alias-label-primary); font: var(--dsw-font-xs-13); font-weight: 650; }
 .bureau-room-message-meta time { margin-inline-start: auto; }
 .bureau-room-message-text { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.bureau-room-message-report .bureau-room-message-main, .bureau-room-message-error .bureau-room-message-main { padding: 8px 10px; border-radius: var(--dsw-radius-sm); }
-.bureau-room-message-report .bureau-room-message-main { background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); }
-.bureau-room-message-error .bureau-room-message-main { background: var(--dsw-alias-interactive-bg-hover-danger); }
-.bureau-room-message-badge { color: var(--dsw-alias-state-business-primary); font-weight: 650; }
+.bureau-room-message-report .bureau-room-message-text, .bureau-room-message-error .bureau-room-message-text {
+  margin-block-start: 6px; padding: 10px 12px; border-radius: var(--dsw-radius-sm);
+}
+.bureau-room-message-report .bureau-room-message-text { background: var(--dsw-alias-card-fill); border: 1px solid var(--dsw-alias-border-l1); }
+.bureau-room-message-error .bureau-room-message-text { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
+.bureau-room-message-badge { display: inline-flex; align-items: center; gap: 3px; color: var(--dsw-alias-state-business-primary); font-weight: 650; }
 .bureau-room-message-error .bureau-room-message-badge { color: var(--dsw-alias-state-error-primary); }
 .bureau-room-mention { background: var(--dsw-alias-state-business-tertiary); color: var(--dsw-alias-state-business-primary); border-radius: var(--dsw-radius-xs); }
 .bureau-room-warnings { flex: none; max-height: 22%; overflow: auto; padding: 4px 24px; background: var(--dsw-alias-state-warn-tertiary); }
@@ -139,10 +111,11 @@ export const roomWorkbenchStyles = `
   background: var(--dsw-alias-bg-layer-2); border-radius: var(--dsw-radius-sm); box-shadow: var(--dsw-shadow-lv3);
 }
 .bureau-rooms .bureau-room-mentions button {
-  display: grid; gap: 2px; width: 100%; border: 0; background: none; text-align: start;
+  display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; text-align: start;
   padding: 6px 8px; color: var(--dsw-alias-label-primary); font: var(--dsw-font-xs-13); cursor: pointer; overflow-wrap: anywhere;
 }
-.bureau-room-mentions button span { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
+.bureau-room-mentions .bureau-room-avatar { width: 22px; height: 22px; font-weight: 650; }
+.bureau-room-mention-meta { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-rooms .bureau-room-mentions :is(button:hover, li[aria-selected=true] button) { background: var(--dsw-alias-interactive-bg-hover); }
 .bureau-rooms .bureau-room-inspector-toggle { margin-inline-start: auto; flex: none; }
 .bureau-workbench .bureau-rooms :is(.bureau-room-back, .bureau-room-inspector-toggle), .bureau-room-inspector-header { display: none; }
@@ -162,7 +135,7 @@ export const roomWorkbenchStyles = `
   transform: rotate(-45deg);
 }
 .bureau-room-progress[open] summary::after { transform: rotate(45deg); }
-.bureau-room-progress summary .bureau-room-progress-count { margin-inline-start: auto; }
+.bureau-room-progress summary > span:first-child { margin-inline-end: auto; }
 .bureau-room-progress-count, .bureau-room-progress-updated, .bureau-room-person-title, .bureau-room-progress-state {
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxs-12);
@@ -193,18 +166,13 @@ export const roomWorkbenchStyles = `
   color: var(--dsw-alias-label-primary);
 }
 .bureau-room-avatar-coordinator { background: var(--dsw-alias-state-business-tertiary); color: var(--dsw-alias-state-business-primary); }
+.bureau-room-avatar-user { background: color-mix(in srgb, var(--dsw-alias-label-secondary) 15%, transparent); color: var(--dsw-alias-label-secondary); }
 .bureau-room-facts { display: grid; gap: 4px; margin: 0; font: var(--dsw-font-xs-13); }
 .bureau-room-facts dt { color: var(--dsw-alias-label-secondary); }
 .bureau-room-facts dd { margin: 0; }
 .bureau-room-facts dd + dt { margin-block-start: 6px; }
 .bureau-room-workspace { font-family: var(--ds-font-family-code); }
 .bureau-room-inspector-end { margin-block-start: auto; }
-.bureau-workbench .bureau-rooms .bureau-room-archive { border-color: transparent; background: none; }
-.bureau-workbench .bureau-rooms :is(.bureau-room-archive, .bureau-room-danger) { color: var(--dsw-alias-state-error-primary); }
-.bureau-workbench .bureau-rooms :is(.bureau-room-archive, .bureau-room-danger):hover { background: var(--dsw-alias-interactive-bg-hover-danger); }
-.bureau-room-archive-confirm { padding: 10px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-interactive-bg-hover-danger); }
-.bureau-room-archive-confirm p { margin: 0 0 8px; font: var(--dsw-font-xs-13); }
-.bureau-room-archive-confirm div { display: flex; flex-wrap: wrap; gap: 6px; }
 
 @container bureau-page (max-width: 1060px) {
   .bureau-workbench .bureau-rooms { grid-template-columns: 240px minmax(0, 1fr); }

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { departmentColors, departmentDraft, departmentSave, prepareDefaultReplacement, initialDefaultRecipients,
+import { departmentColorName, departmentColors, departmentDraft, departmentSave, prepareDefaultReplacement, initialDefaultRecipients,
   restoredBuiltins } from "../src/client/department-view.js"
 import type { DepartmentView } from "../src/shared/directory.js"
 
@@ -19,6 +19,12 @@ it("keeps the saved custom swatch available and omits its value on an unrelated 
   })
 })
 
+it("identifies preset, custom and unset swatches without exposing their hex labels", () => {
+  expect(departmentColorName("#3D6FD6")).toBe("blueColor")
+  expect(departmentColorName(engineering.color)).toBe("customColor")
+  expect(departmentColorName("")).toBe("noColor")
+})
+
 it("creates a department after the highest sort order and rejects a blank sort order", () => {
   const base = departmentDraft(undefined, [engineering])
   const draft = { ...base, name: "  Product  " }
@@ -31,14 +37,15 @@ it("creates a department after the highest sort order and rejects a blank sort o
 })
 
 it("preselects department members but confirms only current selected people and checked fields", () => {
-  const employees = [{ id: "ada", name: "Ada", departmentIds: ["engineering", "design"] },
-    { id: "mei", name: "Mei", departmentIds: ["design"] }, { id: "noah", name: "Noah", departmentIds: ["engineering"] }]
+  const employees = [{ id: "ada", name: "Ada", title: "Engineer", departmentIds: ["engineering", "design"] },
+    { id: "mei", name: "Mei", title: "Designer", departmentIds: ["design"] },
+    { id: "noah", name: "Noah", title: "Reviewer", departmentIds: ["engineering"] }]
 
   expect(initialDefaultRecipients("engineering", employees)).toEqual(["ada", "noah"])
   expect(prepareDefaultReplacement("engineering", employees, ["ada", "mei", "gone"], [])).toBeUndefined()
   expect(prepareDefaultReplacement("engineering", employees, ["ada", "mei", "gone"], ["mcp"])).toEqual({
     command: { action: "department.apply", id: "engineering", employeeIds: ["ada", "mei"], fields: ["mcp"], confirmed: true },
-    names: ["Ada", "Mei"],
+    recipients: [employees[0], employees[1]],
   })
 })
 
