@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bureau",
-    "description": "在 Bureau 开启协调者对话并管理团队。"
+    "description": "从 DSH 左侧栏打开 Bureau。在「对话」中点击「新建对话」，选择已登记的工作区，再请秘书长建项目组、给员工派活。在「项目组」查看纯文本消息与汇报，可在组内或原生聊天右栏查看进度。可管理员工与部门，从「员工」打开单聊，在「设置」修改叫法。项目组可归档与恢复，但不可删除或更换工作区。会话沿用 DSH 默认预设和已配置的模型；唤醒可能启动额外的模型回合。技能名单只作推荐，MCP 调用仅限分配的服务器，员工不能使用提问卡片。Bureau 本身不外联。项目组消息存于 $DSH_HOME/data/bureau/messages.db；员工、部门、项目组、进度、设置和会话绑定交由 DSH 的 bureau 存储域（storageDomain）管理（默认 JSON 后端存于 $DSH_HOME/storages/bureau/）。原生聊天历史仍由 DSH 保存。停用后 Bureau 界面消失并停止唤醒，已保存的数据不会删除。"
   },
   "panel": {
     "title": "Bureau",

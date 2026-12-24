@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bureau",
-    "description": "Start coordinator conversations and manage your team in Bureau."
+    "description": "Open Bureau in the DSH sidebar. In Conversations, choose New conversation and select a registered workspace. Ask the coordinator to assign employees to a project group; view plain-text messages and reports in Project groups and track progress there or in the native chat’s right sidebar. Manage employees and departments, open a one-to-one chat from Employees, and rename terms in Settings. Project groups can be archived and restored, but not deleted or moved to another workspace. Sessions use your default DSH preset and configured model; wakes can start extra model turns. Skill lists are recommendations, MCP calls are limited to assigned servers, and employees cannot use question cards. Bureau makes no outbound requests of its own. Room messages are stored in $DSH_HOME/data/bureau/messages.db; directory records, groups, progress, settings, and session links use the bureau storageDomain ($DSH_HOME/storages/bureau/ with DSH’s default JSON backend). Native chat history stays in DSH. Disabling Bureau removes its UI and stops its wakes without deleting saved data."
   },
   "panel": {
     "title": "Bureau",
