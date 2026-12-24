@@ -22,5 +22,8 @@ export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, 
     attachMember: modules?.attachMember ?? unavailable,
     directory: modules?.directory ?? unavailable,
     rooms: modules?.rooms ?? unavailable,
+    async sessionProgress(sessionId: string) {
+      return (await (modules?.rooms ?? unavailable)()).sessionProgress(sessionId)
+    },
   }
 }

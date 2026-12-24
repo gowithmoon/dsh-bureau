@@ -18,6 +18,7 @@ async function request<T>(signal: AbortSignal, id?: string, title?: string): Pro
 
 interface Props {
   labels: Labels; t: Translate; language: string; snapshot: CoordinatorSnapshot
+  initialRoomId?: string
   open(id: string, signal: AbortSignal): Promise<void>
 }
 
@@ -36,7 +37,7 @@ export const roomStyles = `
 export function RoomPanel(props: Props) {
   const { labels, t, language } = props
   const [rooms, setRooms] = React.useState<Room[]>()
-  const [selected, select] = React.useState<string>()
+  const [selected, select] = React.useState(props.initialRoomId)
   const [failed, setFailed] = React.useState(false)
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
   const [activity, changed] = React.useReducer((x: number) => x + 1, 0)
@@ -58,10 +59,13 @@ export function RoomPanel(props: Props) {
     return () => controller.abort()
   }, [revision, activity])
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
-  const id = rooms?.some(room => room.id === selected) ? selected : rooms?.[0]?.id
+  const selectedExists = rooms?.some(room => room.id === selected)
+  const missing = selected !== undefined && selected === props.initialRoomId && rooms !== undefined && !selectedExists
+  const id = missing ? undefined : selectedExists ? selected : rooms?.[0]?.id
   return h(React.Fragment, null, h("h2", null, labels.room),
     failed && h("p", { role: "alert" }, t("failed"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
     !failed && !rooms && h("p", { role: "status" }, t("roomsLoading")),
+    missing && h("p", { role: "status" }, t("progressRoomUnavailable")),
     rooms?.length === 0 && h("p", null, t("roomsEmpty", { room: labels.room, coordinator: labels.coordinator })),
     !!rooms?.length && h("div", { className: "bureau-rooms" },
       h("ul", { className: "bureau-room-list", "aria-label": labels.room }, rooms.map(room => h("li", { key: room.id },
