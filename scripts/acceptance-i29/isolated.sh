@@ -12,12 +12,15 @@ unset DSH_PROFILE DSH_PROFILE_DIR DSH_WEB_URL DSH_INSTALL_DIR HTTP_PROXY HTTPS_P
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 umask 077
 cp -- "$here/fixture.mjs" "$run/fixture.mjs"
+if [[ ${CHECK_I51:-} == 1 ]]; then cp -- "$here/fake-mcp.mjs" "$run/fake-mcp.mjs"; fi
 node -e 'process.stdout.write(JSON.stringify([{insert:[{id:"bureau",name:process.argv[1]+"/dist/host.js",config:{}},{id:"i29-fixture",name:process.argv[2]+"/fixture.mjs",config:{}}]}]))' "$bundle" "$run" > patch.yml
 pid=
 cleanup() { if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi; }
 trap cleanup EXIT
 trap 'exit 143' TERM INT
-for phase in pending recovered confirm; do
+phases=(pending recovered confirm)
+if [[ ${CHECK_I51:-} == 1 ]]; then phases=(boundaries); fi
+for phase in "${phases[@]}"; do
   export HOST_LOG="$run/host-$phase.log" PHASE="$phase"
   dsh --profile bureau-i29-test --from-default-profile web --patch "$run/patch.yml" --no-open --host 127.0.0.1 --port 0 > "$HOST_LOG" 2>&1 &
   pid=$!
