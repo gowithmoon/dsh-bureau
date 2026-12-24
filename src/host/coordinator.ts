@@ -69,6 +69,16 @@ export function createCoordinator(caps: Capabilities) {
       const decoded = decodeLabels(value)
       return caps.labels.update(() => decoded)
     },
+    async resetLabel(key: unknown) {
+      if (!caps.labels) throw new Error("Label storage not available")
+      const label = labelKeys.find(candidate => candidate === key)
+      if (!label) throw new CoordinatorError("invalid_labels")
+      return caps.labels.update(current => {
+        const next = { ...current }
+        delete next[label]
+        return next
+      })
+    },
     async persona() {
       const names = { ...defaultLabels.zh, ...await labels() }
       const terms = labelKeys.map(key => `${key}: ${JSON.stringify(names[key])}`).join("; ")
