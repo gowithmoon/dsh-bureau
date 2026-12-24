@@ -2,9 +2,10 @@ import * as React from "react"
 import type { Labels } from "../shared/coordinator.js"
 import type { DirectorySnapshot } from "../shared/directory.js"
 import { groupRoomMessages } from "../shared/room-message-groups.js"
-import { roomsPath, type MessagePage, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
+import type { RoomDetails, RoomMessage } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import { RoomComposer } from "./room-composer.js"
+import { mergeRoomMessagePage, readRoomMessagePage, readRoomMessageUpdates, type RoomMessageHistory } from "./room-message-request.js"
 import { splitRoomMentions } from "./room-message-view.js"
 import type { Draft } from "./room-send.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
@@ -12,21 +13,10 @@ import { SessionRoleIcon } from "./session-roles.js"
 import { button, EmptyState } from "./workbench-controls.js"
 
 const h = React.createElement
-interface History { messages: RoomMessage[]; older: boolean }
 export interface RoomThreadMemory {
   draft: Draft
-  history?: History
+  history?: RoomMessageHistory
   scroll?: { top: number; atEnd: boolean }
-}
-
-async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq: number } | { afterSeq: number }): Promise<MessagePage> {
-  const url = new URL(roomsPath, document.baseURI)
-  url.searchParams.set("id", roomId)
-  url.searchParams.set("view", "messages")
-  if (boundary) for (const [key, seq] of Object.entries(boundary)) url.searchParams.set(key, String(seq))
-  const response = await fetch(url, { signal, credentials: "same-origin", cache: "no-store" })
-  if (!response.ok) throw new Error("Message request failed")
-  return response.json()
 }
 
 export function RoomMessages({ detail, labels, t, language, activity, visible, memory, directory }: {
@@ -36,39 +26,24 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
   const { room, participants, wakeWarnings } = detail
   const [history, setHistory] = React.useState(memory.history)
   const [olderLoading, setOlderLoading] = React.useState(false)
-  const [failed, setFailed] = React.useState(false)
+  const [updatesFailed, setUpdatesFailed] = React.useState(false)
+  const [olderFailed, setOlderFailed] = React.useState(false)
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
   const pendingHistory = React.useRef<AbortController | undefined>(undefined)
   const scrollBox = React.useRef<HTMLDivElement>(null)
   const prependHeight = React.useRef<number | undefined>(undefined)
   React.useEffect(() => () => pendingHistory.current?.abort(), [])
 
-  function store(next: History) { memory.history = next; setHistory(next) }
+  function store(next: RoomMessageHistory) { memory.history = next; setHistory(next) }
   React.useEffect(() => {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
-    async function load() {
-      const start = memory.history?.messages[0]?.seq
-      if (start === undefined) {
-        const result = await page(room.id, signal)
-        if (!controller.signal.aborted) store({ messages: result.messages, older: result.hasMore })
-      } else {
-        const refreshed: RoomMessage[] = []
-        let afterSeq = start - 1
-        for (;;) {
-          const result = await page(room.id, signal, { afterSeq })
-          refreshed.push(...result.messages)
-          if (!result.hasMore || !result.messages.length) break
-          afterSeq = result.nextAfterSeq
-        }
-        if (!controller.signal.aborted) {
-          const loaded = memory.history!
-          store({ messages: [...loaded.messages.filter(message => message.seq < start), ...refreshed], older: loaded.older })
-        }
-      }
-      if (!controller.signal.aborted) setFailed(false)
-    }
-    void load().catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    void readRoomMessageUpdates(room.id, signal, memory.history).then(result => {
+      if (controller.signal.aborted) return
+      signal.throwIfAborted()
+      store(mergeRoomMessagePage(memory.history, result, "append"))
+      setUpdatesFailed(false)
+    }).catch(() => { if (!controller.signal.aborted) setUpdatesFailed(true) })
     return () => controller.abort()
   }, [room.id, activity, revision, memory])
 
@@ -87,18 +62,21 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
   }, [history, visible, memory, rememberScroll])
 
   async function loadOlder() {
-    const beforeSeq = memory.history?.messages[0]?.seq
+    const beforeSeq = memory.history?.older ? memory.history.messages[0]?.seq : undefined
     if (pendingHistory.current || beforeSeq === undefined) return
     const controller = new AbortController()
-    pendingHistory.current = controller; setOlderLoading(true); setFailed(false)
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
+    pendingHistory.current = controller; setOlderLoading(true)
     try {
-      const result = await page(room.id, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { beforeSeq })
-      if (!controller.signal.aborted) {
-        if (scrollBox.current?.clientHeight) prependHeight.current = scrollBox.current.scrollHeight
-        store({ messages: [...result.messages, ...memory.history!.messages], older: result.hasMore })
-      }
-    } catch { if (!controller.signal.aborted) setFailed(true) }
-    finally { pendingHistory.current = undefined; if (!controller.signal.aborted) { setOlderLoading(false); refresh() } }
+      const result = await readRoomMessagePage(room.id, signal, { beforeSeq })
+      if (controller.signal.aborted) return
+      signal.throwIfAborted()
+      const next = mergeRoomMessagePage(memory.history, result, "prepend")
+      if (next !== memory.history && scrollBox.current?.clientHeight) prependHeight.current = scrollBox.current.scrollHeight
+      store(next)
+      setOlderFailed(false)
+    } catch { if (!controller.signal.aborted) setOlderFailed(true) }
+    finally { pendingHistory.current = undefined; if (!controller.signal.aborted) setOlderLoading(false) }
   }
 
   const knownPeople = new Map(directory?.employees.map(person => [person.id, person.name]))
@@ -107,28 +85,32 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
   return h(React.Fragment, null,
     h("div", { ref: scrollBox, className: "bureau-room-timeline", role: "region", tabIndex: 0, "aria-label": t("roomMessages"),
       onScroll: (event: React.UIEvent<HTMLDivElement>) => rememberScroll(event.currentTarget) },
-      failed && h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: refresh }),
-      !failed && !history && h(PageLoading, { message: t("messagesLoading") }),
+      updatesFailed && h(PageLoadFailure, { message: t("messagesLoadFailed"), retryLabel: t("retry"), retry: refresh }),
+      olderFailed && h(PageLoadFailure, { message: t("messagesOlderFailed"), retryLabel: t("retry"), retry: () => void loadOlder(), busy: olderLoading }),
+      !updatesFailed && !history && h(PageLoading, { message: t("messagesLoading") }),
       history?.older && button(t("messagesOlder"), { className: "bureau-room-older", disabled: olderLoading, onClick: () => void loadOlder() }),
       history && (history.messages.length
-        ? h(MessageTimeline, { messages: history.messages, participants, peopleNames: knownPeople, labels, t, language })
+        ? h(MessageTimeline, { messages: history.messages, participants, peopleNames: knownPeople, directory, labels, t, language })
         : h(EmptyState, { className: "bureau-room-messages-empty", message: t("messagesEmpty") }))),
     !!wakeWarnings?.length && h("div", { className: "bureau-room-warnings" }, wakeWarnings.map(({ target, code }) =>
       h("p", { key: target, role: "alert" }, t(`message_${code}`, { target: knownPeople.get(target) ?? target })))),
     !room.archived && h(RoomComposer, { detail, labels, t, language, directory, memory, onSent: refresh }))
 }
 
-function MessageTimeline({ messages, participants, peopleNames, labels, t, language }: {
-  messages: RoomMessage[]; participants: RoomDetails["participants"]; peopleNames: ReadonlyMap<string, string>; labels: Labels; t: Translate; language: string
+function MessageTimeline({ messages, participants, peopleNames, directory, labels, t, language }: {
+  messages: RoomMessage[]; participants: RoomDetails["participants"]; peopleNames: ReadonlyMap<string, string>
+  directory?: DirectorySnapshot; labels: Labels; t: Translate; language: string
 }) {
   const time = new Intl.DateTimeFormat(language, { timeStyle: "short" })
   const fullTime = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
   const people = new Map(participants.map(person => [person.id, person]))
+  const employeeIds = directory && new Set(directory.employees.map(person => person.id))
   const groups = groupRoomMessages(messages, language, new Date())
   return h("ol", { className: "bureau-room-message-list" }, groups.flatMap(group => [
     h("li", { key: group.key, className: "bureau-room-day" }, group.day === "date" ? group.date : t(`messageDay_${group.day}`)),
     ...group.messages.map(message => {
-      const { senderKind, senderEmployeeId, senderName, senderTitle, senderDeleted, createdAt, kind } = message
+       const { senderKind, senderEmployeeId, senderName, senderTitle, createdAt, kind } = message
+       const senderDeleted = message.senderDeleted || (senderEmployeeId && employeeIds && !employeeIds.has(senderEmployeeId))
       const coordinator = senderKind === "coordinator"
       const person = senderEmployeeId && !senderDeleted ? people.get(senderEmployeeId) : undefined
       const name = senderName ?? (coordinator ? labels.coordinator : senderKind === "employee" ? labels.employee : t(`message_${senderKind}`))
