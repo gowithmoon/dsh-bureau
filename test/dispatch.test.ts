@@ -90,7 +90,8 @@ async function fixture() {
   })
   const directory = createDirectory({ storage: state, skills: { list: async () => [] }, mcp: { list: async () => [] },
     async onEmployeeDelete(id) { deletionReached?.(); await directs.removeEmployee(id); await rooms.removeEmployee(id) } })
-  const makeRooms = () => createRooms({ storage: state, directory, messages,
+  const onChange = vi.fn<(roomId: string) => void>()
+  const makeRooms = () => createRooms({ storage: state, directory, messages, onChange,
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
     isDirect: async id => id === "direct", workspaces: async () => workspaces.map(({ id, path }) => ({ name: id, path })),
     wake: request => task.wake(request), onTaskRemoved: id => task.release(id),
@@ -104,7 +105,7 @@ async function fixture() {
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs,
+  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange,
     atDeletion(callback: () => void) { deletionReached = callback },
     restart() {
       disposeTask()
@@ -230,12 +231,65 @@ it("returns a warning for a missing owner or failed followup without losing eith
   const { rooms, room, owner, agents } = await fixture()
   agents.delete("owner")
   expect(await rooms.postUserMessage(room.id, { content: "One" })).toMatchObject({ seq: 1, notified: [],
-    warnings: [{ target: "coordinator", code: "session_unavailable" }] })
+    warnings: [{ target: "coordinator", code: "wake_failed" }] })
+  expect((await rooms.details(room.id)).wakeWarnings).toEqual([{ target: "coordinator", code: "wake_failed" }])
   agents.set("owner", owner)
   vi.mocked(owner.agent.followup).mockImplementation(() => { throw new Error("delivery failed") })
   expect(await rooms.postUserMessage(room.id, { content: "Two" })).toMatchObject({ seq: 2, notified: [],
     warnings: [{ target: "coordinator", code: "wake_failed" }] })
   expect((await rooms.readMessages(room.id, {})).messages.map(item => item.content)).toEqual(["One", "Two"])
+})
+
+it("publishes a failed owner wake after sending and clears it only after confirmed delivery", async () => {
+  const { bureau, room, owner, create, resolve, flush, restart, onChange } = await fixture()
+  let rooms = await bureau.rooms()
+  const send = (content: string) => rooms.queueUserMessage(room.id, { content })
+  await send("Previously read")
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(1))
+  expect((await rooms.readRoom(owner.agent.id, room.id, {})).nextAfterSeq).toBe(1)
+
+  let fail!: (result: { error: Error }) => void
+  resolve.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
+  expect(await send("Still unread")).toEqual({ seq: 2, messageId: expect.any(String) })
+  expect((await rooms.details(room.id)).wakeWarnings).toBeUndefined()
+  onChange.mockClear()
+  fail({ error: new Error("owner missing") })
+  const warning = [{ target: "coordinator", code: "wake_failed" }]
+  await vi.waitFor(async () => expect((await rooms.details(room.id)).wakeWarnings).toEqual(warning))
+  expect(onChange).toHaveBeenCalledWith(room.id)
+  expect((await rooms.readMessages(room.id, { afterSeq: 1 })).messages).toMatchObject([{ seq: 2, content: "Still unread" }])
+  expect(create).not.toHaveBeenCalled()
+
+  let confirm!: (durable: boolean) => void
+  flush.mockReturnValueOnce(new Promise(resolve => { confirm = resolve }))
+  onChange.mockClear()
+  rooms = restart()
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(2))
+  expect((await rooms.details(room.id)).wakeWarnings).toEqual(warning)
+  expect(onChange).not.toHaveBeenCalled()
+  confirm(true)
+  await vi.waitFor(async () => expect((await rooms.details(room.id)).wakeWarnings).toBeUndefined())
+  expect(onChange).toHaveBeenCalledWith(room.id)
+  expect((await rooms.readRoom(owner.agent.id, room.id, {})).messages).toMatchObject([{ seq: 2, content: "Still unread" }])
+  expect(create).not.toHaveBeenCalled()
+})
+
+it("keeps a pending owner wake when the resolved agent is disposed before delivery", async () => {
+  const { rooms, room, owner, resolve, listeners, restart } = await fixture()
+  resolve.mockImplementationOnce(async () => {
+    await listeners["agent/disposed"]?.({ agent: owner.agent })
+    return { agent: owner.agent }
+  })
+  expect(await rooms.queueUserMessage(room.id, { content: "Still pending" }))
+    .toEqual({ seq: 1, messageId: expect.any(String) })
+  await vi.waitFor(async () => expect((await rooms.details(room.id)).wakeWarnings)
+    .toEqual([{ target: "coordinator", code: "wake_failed" }]))
+  expect(owner.agent.followup).not.toHaveBeenCalled()
+  const reopened = restart()
+  await vi.waitFor(async () => expect((await reopened.details(room.id)).wakeWarnings).toBeUndefined())
+  expect(owner.agent.followup).toHaveBeenCalledTimes(1)
+  expect((await reopened.readRoom(owner.agent.id, room.id, {})).messages)
+    .toMatchObject([{ seq: 1, content: "Still pending" }])
 })
 
 it("merges three busy mentions and lets the next turn read every unread message", async () => {

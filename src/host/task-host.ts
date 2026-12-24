@@ -109,6 +109,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const rooms = await bureau.rooms()
       const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
+      const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
       if (!live) return "session_unavailable"
       if (!wakes.next(roomId, target)) return
       if (!await rooms.canDispatch(roomId, employeeId)) { wakes.cancel(roomId, target); return "skipped" }
@@ -118,13 +119,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       try {
         if (!live) return "session_unavailable"
         if (employeeId !== undefined) sessionId = await openTask(rooms, room.id, employeeId, room.workspacePath)
-        else if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) return "session_unavailable"
+        else if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) return "wake_failed"
         const resolved = await ctx.sessionController.resolveAgent(sessionId)
-        if (!("agent" in resolved) || resolved.agent.id !== sessionId) return "session_unavailable"
+        if (!("agent" in resolved) || resolved.agent.id !== sessionId) return restoreFailure
         agent = resolved.agent
         if (employeeId !== undefined && !await attach(agent)) return "session_unavailable"
       } catch {
-        return await rooms.canDispatch(room.id, employeeId) ? "session_unavailable" : "skipped"
+        return await rooms.canDispatch(room.id, employeeId) ? restoreFailure : "skipped"
       }
       while (live) {
         const names = { ...defaultLabels.zh, ...await labels.read() }
@@ -132,7 +133,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           if (live) wakes.cancel(roomId, target)
           return "skipped"
         }
-        if (!live || unavailable.has(agent)) return "session_unavailable"
+        if (!live) return "session_unavailable"
+        if (unavailable.has(agent)) return restoreFailure
         wakes.bind(roomId, target, sessionId)
         const batch = wakes.next(roomId, target)
         if (!batch) return
@@ -144,7 +146,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           if (live) wakes.cancel(roomId, target)
           return "skipped"
         }
-        if (!live || unavailable.has(agent)) return "session_unavailable"
+        if (!live) return "session_unavailable"
+        if (unavailable.has(agent)) return restoreFailure
         if (!received) {
           if (agent.status === "running") return
           const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
