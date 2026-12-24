@@ -14,6 +14,7 @@ import { BureauHeader, type BureauSection } from "./bureau-header.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
 import { SettingsPanel } from "./settings.js"
 import { RoomPanel, roomStyles } from "./rooms.js"
+import type { RoomThreadMemory } from "./room-activity.js"
 import { ProgressTab, type ProgressSlotProps } from "./progress-tab.js"
 import { createSessionRoles, SessionRoleIcon } from "./session-roles.js"
 
@@ -87,6 +88,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
   const [destination, setDestination] = React.useState(target)
   const consumeRoomDestination = React.useCallback(() => setDestination(value => ({ revision: value.revision })), [])
   const [roomId, selectRoom] = React.useState(target.roomId)
+  const [threads] = React.useState(() => new Map<string, RoomThreadMemory>())
   const [includeArchived, showArchived] = React.useState(false)
   const [workspacePath, setWorkspacePath] = React.useState("")
   const [labelEdits, setLabelEdits] = React.useState<Partial<Labels>>({})
@@ -149,7 +151,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
       reading && (!snapshot || readError) && h(PageLoading, { message: t(readError ? "pageLoading" : "loading") }),
       snapshot && (section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, edits: labelEdits,
         setEdits: setLabelEdits, setLabels: updateLabels, t })
-        : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, initialRoomId: destination.roomId,
+        : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, base, threads, initialRoomId: destination.roomId,
           consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, open: openNativeSession })
         : section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
           setPath: setWorkspacePath, open: openNativeSession, openRoom })

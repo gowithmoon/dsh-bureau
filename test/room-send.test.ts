@@ -1,6 +1,14 @@
 import { expect, it, vi } from "vitest"
 import { sendRoomDraft } from "../src/client/room-send.js"
 
+it("keeps an overlong draft and its mentions without posting it", async () => {
+  const draft = { text: "@Lin " + "a".repeat(32_000), mentions: [{ id: "employee-1", start: 0, end: 4 }] }
+  const post = vi.fn<typeof fetch>()
+  expect(await sendRoomDraft(new URL("https://bureau.test/api/bureau/rooms"), "room-1", draft,
+    new AbortController().signal, post)).toEqual({ draft, error: "messageTooLong" })
+  expect(post).not.toHaveBeenCalled()
+})
+
 it("keeps the message and structured mention on length rejection, and clears them only once retry succeeds", async () => {
   const draft = { text: "@Lin release", mentions: [{ id: "employee-1", start: 0, end: 4 }] }
   const post = vi.fn<typeof fetch>()
