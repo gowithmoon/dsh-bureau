@@ -64,7 +64,9 @@ export function openRoomMessages(path: string) {
       session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
     const all = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes")
     const forSession = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes WHERE session_id = ?")
-    const bind = db.prepare("UPDATE wakes SET session_id = ? WHERE room_id = ? AND target = ? AND claimed = 0")
+    // Repoint even a claimed wake after the owning task session was replaced. Keep the
+    // claim and its ID so it can still be reconciled against a receipt in the new session.
+    const bind = db.prepare("UPDATE wakes SET session_id = ? WHERE room_id = ? AND target = ? AND session_id IS NOT ?")
     const claim = db.prepare("UPDATE wakes SET claimed = 1 WHERE id = ? AND session_id IS NOT NULL")
     const acknowledge = db.prepare("DELETE FROM wakes WHERE id = ?")
     const cancel = db.prepare("DELETE FROM wakes WHERE room_id = ? AND target = ?")
@@ -112,7 +114,7 @@ export function openRoomMessages(path: string) {
       wakes: {
         next: (roomId: string, target: string) => next.get(roomId, target) as WakeBatch | undefined,
         list: (sessionId?: string) => (sessionId === undefined ? all.all() : forSession.all(sessionId)) as Pick<WakeBatch, "roomId" | "target">[],
-        bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target) },
+        bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target, sessionId) },
         claim: (id: string) => { claim.run(id) },
         acknowledge: (id: string) => { acknowledge.run(id) },
         cancel: (roomId: string, target: string) => { cancel.run(roomId, target); clear.run(roomId, target) },

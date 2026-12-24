@@ -327,17 +327,22 @@ export function createRooms(deps: Dependencies) {
       deps.onChange?.(room.id)
       return { roomId: card.roomId, updatedAt: card.updatedAt }
     }),
-    bindRoomSession: (roomId: string, employeeId: string, sessionId: string) => membership(async () => {
+    bindRoomSession: (roomId: string, employeeId: string, sessionId: string, replaces?: string) => membership(async () => {
       const room = find(roomId)
       assertEditable(room)
       if (!room.participantIds.includes(employeeId)) throw new RoomError("forbidden")
       eligible([employeeId])
       if (!isId(sessionId) || await otherRole(sessionId)) throw new RoomError("invalid_input")
-      const existing = taskRecords().find(item => item.sessionId === sessionId ||
-        (item.roomId === roomId && item.employeeId === employeeId))
-      if (existing && (existing.roomId !== roomId || existing.employeeId !== employeeId || existing.sessionId !== sessionId))
-        throw new RoomError("forbidden")
-      if (!existing) await sessions.put(sessionId, { roomId, employeeId, sessionId })
+      const records = taskRecords()
+      const existing = records.find(item => item.roomId === roomId && item.employeeId === employeeId)
+      if (replaces === undefined && existing?.sessionId === sessionId) return
+      if (existing?.sessionId !== replaces || records.some(item => item.sessionId === sessionId)) throw new RoomError("forbidden")
+      if (existing) {
+        const cursor = cursors.get(cursorKey(roomId, existing.sessionId))
+        if (cursor) await cursors.put(cursorKey(roomId, sessionId), { ...cursor, sessionId })
+        await dropTask(existing)
+      }
+      await sessions.put(sessionId, { roomId, employeeId, sessionId })
     }),
     postUserMessage: (roomId: unknown, input: MessageInput) =>
       run(async () => post(find(roomId), input, { senderKind: "user" })).then(notify),

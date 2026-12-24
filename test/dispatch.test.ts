@@ -336,6 +336,67 @@ it("recovers an unloaded task from its binding without replaying its confirmed w
   expect(cold.agent.followup).toHaveBeenCalledTimes(1)
 })
 
+it("replaces a missing task in its original workspace and resumes from its unread messages", async () => {
+  const { rooms, room, employeeId, agents, create, listeners } = await fixture()
+  const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
+  await ping("already read")
+  const oldId = create.mock.calls[0]![0].sessionId
+  const old = agents.get(oldId)!
+  await rooms.readRoom(oldId, room.id, {})
+  old.agent.status = "running"
+  await ping("pending before deletion")
+  await listeners["agent/disposed"]?.({ agent: old.agent })
+  agents.delete(oldId)
+
+  expect(await ping("trigger recovery")).toMatchObject({ notified: [employeeId] })
+  expect(create.mock.calls.map(([input]) => input.workspaceId)).toEqual(["one", "one"])
+  const newId = create.mock.calls[1]![0].sessionId
+  expect(newId).not.toBe(oldId)
+  const task = agents.get(newId)!
+  expect(task.agent.followup).toHaveBeenCalledTimes(1)
+  expect(await task.prompt()).toContain(room.id)
+  expect(task.check("ask_user_question")).toBe("UNKNOWN_TOOL")
+  expect(task.check("mcp__unassigned__tool")).toBe("unknown_mcp")
+  const unread = JSON.parse(await task.tools.get("bureau_read_room")!.execute({ roomId: room.id }, { agent: task.agent }))
+  expect(unread.messages.map((message: { content: string }) => message.content)).toEqual(["pending before deletion", "trigger recovery"])
+  await expect(rooms.readRoom(oldId, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
+})
+
+it("keeps the receipt and claimed wake through failed recreation, then clears the warning on confirmed retry", async () => {
+  const { rooms, room, employeeId, owner, agents, create, flush, restart, listeners } = await fixture()
+  const send = (content: string) => rooms.queueUserMessage(room.id, { content, mentions: [employeeId] })
+  await send("already read")
+  await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(1))
+  const oldId = create.mock.calls[0]![0].sessionId
+  const old = agents.get(oldId)!
+  await rooms.readRoom(oldId, room.id, {})
+  // The claim exists, but the inbox receipt could not be confirmed before deletion.
+  flush.mockRejectedValueOnce(new Error("checkpoint unavailable"))
+  const receipt = await send("not yet read")
+  expect(receipt).toEqual({ seq: 2, messageId: expect.any(String) })
+  await vi.waitFor(async () => expect((await rooms.details(room.id)).wakeWarnings).toEqual([{ target: employeeId, code: "wake_failed" }]))
+  const pendingId = vi.mocked(old.agent.followup).mock.calls[1]![0].id
+  await listeners["agent/disposed"]?.({ agent: old.agent })
+  agents.delete(oldId)
+
+  create.mockRejectedValueOnce(new Error("cannot create now"))
+  const unavailable = restart()
+  await vi.waitFor(async () => expect((await unavailable.details(room.id)).wakeWarnings).toEqual([{ target: employeeId, code: "session_unavailable" }]))
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(1))
+  expect((await unavailable.readMessages(room.id, {})).messages).toMatchObject([
+    { kind: "text", content: "already read" }, { kind: "text", content: "not yet read", id: receipt.messageId, seq: receipt.seq },
+    { kind: "error", senderKind: "system", content: "Lin：无法打开成员的任务会话。" },
+  ])
+  expect(receipt).toEqual({ seq: 2, messageId: expect.any(String) })
+
+  const reopened = restart()
+  await vi.waitFor(async () => expect((await reopened.details(room.id)).wakeWarnings).toBeUndefined())
+  const newId = create.mock.calls[2]![0].sessionId
+  expect(agents.get(newId)!.agent.followup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: pendingId }))
+  expect((await reopened.readRoom(newId, room.id, {})).messages.map(message => message.content))
+    .toEqual(["not yet read", "Lin：无法打开成员的任务会话。"])
+})
+
 it("uses the native inbox receipt after a flush failure instead of sending the same batch again", async () => {
   const { rooms, room, owner, flush, restart } = await fixture()
   flush.mockRejectedValueOnce(new Error("checkpoint unavailable"))
