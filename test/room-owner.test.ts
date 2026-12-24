@@ -37,7 +37,7 @@ it("retries temporary owner opening failures with the same session ID and then n
   const openNative = vi.fn(async () => {})
   const attempt = openRoomOwner("owner-1", openNative)
 
-  await expect(attempt(signal)).resolves.toBe("openFailed")
+  await expect(attempt(signal)).resolves.toBe("roomOwnerOpenFailed")
   expect(openNative).not.toHaveBeenCalled()
   await expect(attempt(new AbortController().signal)).resolves.toBeUndefined()
 
@@ -61,7 +61,7 @@ it("allows retry when native chat fails to open after the coordinator responds s
     .mockRejectedValueOnce(new Error("open_failed")).mockResolvedValueOnce(undefined)
   const attempt = openRoomOwner("owner-1", openNative)
 
-  await expect(attempt(signal)).resolves.toBe("openFailed")
+  await expect(attempt(signal)).resolves.toBe("roomOwnerOpenFailed")
   await expect(attempt(signal)).resolves.toBeUndefined()
   expect(openNative.mock.calls).toEqual([["owner-1", signal], ["owner-1", signal]])
 })

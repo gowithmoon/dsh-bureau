@@ -58,6 +58,8 @@
     "roomWorkspace": "工作区",
     "roomOwner": "所属{coordinator}对话",
     "roomOpenOwner": "打开对话",
+    "roomOwnerOpening": "正在打开对话…",
+    "roomOwnerOpenFailed": "暂时无法打开此对话。",
     "roomParticipants": "参与者",
     "roomNoParticipants": "还没有参与者。",
     "progressEmpty": "还没有{progress}。",

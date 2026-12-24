@@ -58,6 +58,8 @@
     "roomWorkspace": "Workspace",
     "roomOwner": "Conversation with {coordinator}",
     "roomOpenOwner": "Open conversation",
+    "roomOwnerOpening": "Opening conversation…",
+    "roomOwnerOpenFailed": "This conversation is temporarily unavailable.",
     "roomParticipants": "Participants",
     "roomNoParticipants": "No participants yet.",
     "progressEmpty": "No {progress} yet.",

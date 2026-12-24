@@ -10,7 +10,7 @@ export async function coordinatorRequest<T>(signal: AbortSignal, action?: object
   return value
 }
 
-export type RoomOwnerOpenError = "sessionNotFound" | "openFailed" | "failed"
+export type RoomOwnerOpenError = "sessionNotFound" | "roomOwnerOpenFailed" | "failed"
 
 export function openRoomOwner(sessionId: string, open: (id: string, signal: AbortSignal) => Promise<void>):
   (signal: AbortSignal) => Promise<RoomOwnerOpenError | void> {
@@ -20,7 +20,7 @@ export function openRoomOwner(sessionId: string, open: (id: string, signal: Abor
       if (!signal.aborted) await open(sessionId, signal)
     } catch (error) {
       if (error instanceof Error && error.message === "session_not_found") return "sessionNotFound"
-      if (error instanceof Error && error.message === "open_failed") return "openFailed"
+      if (error instanceof Error && error.message === "open_failed") return "roomOwnerOpenFailed"
       return "failed"
     }
   }
