@@ -8,4 +8,4 @@
 - 源文件：`tokens.css`（DSH rc.4 主题 token 副本）、`shell.*`（宿主示意与切换条）、`data.js`（模拟数据）、`variant-{a,b,c}.*`。
 - 改动后运行 `node src/client/prototype/build.mjs` 重新生成单文件。
 
-实现规格见 GitHub issue（标题「按方案 A 重做 Bureau 界面」）。
+实现规格见 https://github.com/gowithmoon/dsh-bureau/issues/55 。
