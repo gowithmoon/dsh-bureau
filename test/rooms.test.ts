@@ -66,6 +66,20 @@ it("lists an employee's current task sessions and progress, including archived a
   expect(wake).not.toHaveBeenCalled()
 })
 
+it("includes never-awakened former participants in archived rooms without creating sessions or sending wakes", async () => {
+  const wake = vi.fn()
+  const bureau = fixture(undefined, wake).open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  await rooms.archive(room.id)
+  await rooms.removeEmployee(member!.id)
+  await expect(bureau.employeeTaskSessions(member!.id)).resolves.toEqual([
+    { roomId: room.id, title: "Launch", archived: true, sessionId: null, current: null, former: true },
+  ])
+  expect(wake).not.toHaveBeenCalled()
+})
+
 it("reports an employee deleted from the directory as unknown in the task sessions query", async () => {
   const bureau = fixture().open()
   const directory = await bureau.directory()

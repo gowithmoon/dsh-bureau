@@ -56,15 +56,16 @@ export function EmployeeTaskSessions({ employeeId, t, initialFocus, open, busy, 
     }
   }
 
-  function row({ roomId, title, archived, sessionId, current }: EmployeeTaskSession) {
+  function row({ roomId, title, archived, sessionId, current, former }: EmployeeTaskSession) {
     const failed = sessionId && openFailure === sessionId
     return h("li", { className: "bureau-task-session", key: roomId },
       h("div", { className: "bureau-task-session-info" }, h("strong", null, title),
-        archived && h("span", { className: "bureau-task-session-archived" }, t("taskSessionArchived")),
+        archived && h("span", { className: "bureau-task-session-label" }, t("taskSessionArchived")),
+        former && h("span", { className: "bureau-task-session-label" }, t("taskSessionFormer")),
         current ? h("span", { className: "bureau-task-session-step bureau-control-note" },
           h(StepIcon, { status: current.status }), t(`taskStep_${current.status}`, { title: current.title }))
           : h("span", { className: "bureau-task-session-step bureau-control-note" }, t("taskSessionNoStep"))),
-      !sessionId ? h("span", { className: "bureau-task-session-action bureau-control-note" }, t("taskSessionNotAwakened"))
+      !sessionId ? h("span", { className: "bureau-task-session-action bureau-control-note" }, t(former ? "taskSessionNeverAwakened" : "taskSessionNotAwakened"))
         : open && h("button", { type: "button", className: "bureau-button bureau-task-session-action",
           "aria-disabled": (busy || !!opening) || undefined, "aria-label": t(failed ? "taskSessionRetryFor" : "taskSessionOpenFor", { title }),
           onClick: () => { void openSession(sessionId) } },

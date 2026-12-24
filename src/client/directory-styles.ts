@@ -213,7 +213,7 @@ export const directoryStyles = `
 .bureau-task-session-info { display: flex; flex: 1 1 140px; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; overflow-wrap: anywhere; }
 .bureau-task-session-step { display: flex; flex: 1 1 100%; min-width: 0; align-items: baseline; gap: 4px; }
 .bureau-task-session-step svg { align-self: center; }
-.bureau-task-session-archived { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
+.bureau-task-session-label { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-task-session-action { margin-inline-start: auto; }
 .bureau-task-session-feedback { flex-basis: 100%; }
 @container bureau-page (max-width: 680px) {
