@@ -1,11 +1,10 @@
 export const roomWorkbenchStyles = `
-.bureau.bureau-rooms {
+.bureau-workbench .bureau-rooms {
   position: relative;
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr) 300px;
   height: 100%;
   min-height: 0;
-  padding: 0;
 }
 .bureau-room-sidebar, .bureau-room-thread, .bureau-room-inspector {
   min-width: 0;
@@ -84,8 +83,9 @@ export const roomWorkbenchStyles = `
 .bureau-room-meta-workspace svg { flex: none; }
 .bureau-workbench .bureau-rooms .bureau-room-owner-link {
   background: none; border: 0; border-radius: var(--dsw-radius-xs); padding: 1px 0; text-align: start;
-  color: var(--dsw-alias-link); cursor: pointer; overflow-wrap: anywhere;
+  color: var(--dsw-alias-link); font: inherit; cursor: pointer; overflow-wrap: anywhere;
 }
+.bureau-room-owner-link:disabled { opacity: .55; cursor: default; }
 .bureau-room-owner-link:hover:not(:disabled) { text-decoration: underline; }
 .bureau-room-readonly { padding-block: 8px; background: var(--dsw-alias-bg-layer-1); }
 .bureau-room-readonly > span:first-child { flex: 1; }
@@ -93,8 +93,7 @@ export const roomWorkbenchStyles = `
 .bureau-workbench .bureau-rooms .bureau-room-rename-trigger { border-color: transparent; background: none; padding: 4px; }
 .bureau-workbench .bureau-rooms .bureau-room-rename-trigger:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .bureau-room-rename { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 120px; }
-.bureau-rooms .bureau-room-rename input { flex: 1 1 120px; min-width: 0; }
-.bureau-rooms .bureau-room-rename button + button { margin-inline-start: 0; }
+.bureau-rooms .bureau-room-rename .bureau-input { flex: 1 1 120px; width: auto; min-width: 0; }
 .bureau-room-timeline { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 14px 24px 20px; overflow-wrap: anywhere; }
 .bureau-rooms .bureau-room-timeline:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
 .bureau-room-older { display: block; margin: 0 auto 8px; }
@@ -141,7 +140,7 @@ export const roomWorkbenchStyles = `
 }
 .bureau-rooms .bureau-room-mentions button {
   display: grid; gap: 2px; width: 100%; border: 0; background: none; text-align: start;
-  padding: 6px 8px; font: var(--dsw-font-xs-13); cursor: pointer; overflow-wrap: anywhere;
+  padding: 6px 8px; color: var(--dsw-alias-label-primary); font: var(--dsw-font-xs-13); cursor: pointer; overflow-wrap: anywhere;
 }
 .bureau-room-mentions button span { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-rooms .bureau-room-mentions :is(button:hover, li[aria-selected=true] button) { background: var(--dsw-alias-interactive-bg-hover); }
@@ -198,7 +197,7 @@ export const roomWorkbenchStyles = `
 .bureau-room-facts dt { color: var(--dsw-alias-label-secondary); }
 .bureau-room-facts dd { margin: 0; }
 .bureau-room-facts dd + dt { margin-block-start: 6px; }
-.bureau-room-workspace { font-family: var(--dsw-font-mono); }
+.bureau-room-workspace { font-family: var(--ds-font-family-code); }
 .bureau-room-inspector-end { margin-block-start: auto; }
 .bureau-workbench .bureau-rooms .bureau-room-archive { border-color: transparent; background: none; }
 .bureau-workbench .bureau-rooms :is(.bureau-room-archive, .bureau-room-danger) { color: var(--dsw-alias-state-error-primary); }
@@ -208,7 +207,7 @@ export const roomWorkbenchStyles = `
 .bureau-room-archive-confirm div { display: flex; flex-wrap: wrap; gap: 6px; }
 
 @container bureau-page (max-width: 1060px) {
-  .bureau.bureau-rooms { grid-template-columns: 240px minmax(0, 1fr); }
+  .bureau-workbench .bureau-rooms { grid-template-columns: 240px minmax(0, 1fr); }
   .bureau-workbench .bureau-rooms .bureau-room-inspector-toggle { display: inline-flex; }
   .bureau-room-inspector {
     position: absolute;
@@ -222,7 +221,7 @@ export const roomWorkbenchStyles = `
   .bureau-room-inspector-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
 }
 @container bureau-page (max-width: 680px) {
-  .bureau.bureau-rooms { grid-template-columns: minmax(0, 1fr); }
+  .bureau-workbench .bureau-rooms { grid-template-columns: minmax(0, 1fr); }
   .bureau-room-sidebar, .bureau-room-inspector { border-inline-width: 0; }
   .bureau-rooms[data-bureau-room-thread=true] .bureau-room-sidebar,
   .bureau-rooms[data-bureau-room-thread=false] :is(.bureau-room-thread, .bureau-room-inspector) { display: none; }

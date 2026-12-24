@@ -6,34 +6,19 @@ import { EmployeePanel } from "./directory.js"
 import { DepartmentPanel } from "./departments.js"
 import type { Translate } from "./coordinator.js"
 import { ConversationPanel } from "./conversations.js"
-import { conversationStyles } from "./conversation-styles.js"
 import { coordinatorRequest } from "./coordinator-request.js"
 import { bureauStyles } from "./bureau-styles.js"
-import { directoryStyles } from "./directory-styles.js"
 import { BureauHeader, type BureauSection } from "./bureau-header.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
 import { SettingsPanel } from "./settings.js"
-import { RoomPanel, roomStyles } from "./rooms.js"
+import { RoomPanel } from "./rooms.js"
 import type { RoomThreadMemory } from "./room-activity.js"
 import { ProgressTab, type ProgressSlotProps } from "./progress-tab.js"
-import { createSessionRoles, SessionRoleIcon } from "./session-roles.js"
+import { createSessionRoles, mountSessionRoleStyles, SessionRoleIcon } from "./session-roles.js"
 
 const id = "bureau"
 const progressId = "bureau-progress"
 const h = React.createElement
-const legacyStyles = `
-.bureau {padding:24px}
-.bureau nav {display:flex;gap:8px;overflow-x:auto;padding:4px 2px 12px;border-bottom:1px solid var(--dsw-alias-border-l2)}
-.bureau nav button {flex:none;white-space:nowrap}
-.bureau button,.bureau input,.bureau select {font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:6px 12px}
-.bureau button[aria-pressed=true] {font-weight:700;border-color:currentColor}
-.bureau button:disabled {opacity:.55}
-.bureau label input,.bureau label select {display:block;margin:4px 0 10px;max-width:100%}
-.bureau-labels {display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:8px;max-width:42rem;margin-bottom:8px}
-.bureau form button + button {margin-inline-start:8px}
-.bureau-detail {margin-top:6px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
-${roomStyles}
-`
 
 interface LocaleSnapshot { active: string; locales: readonly { id: string; fallback?: string }[] }
 interface ClientContext {
@@ -144,7 +129,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
     select(next)
     refresh()
   }
-  return h("section", { className: "bureau-workbench" }, h("style", null, `${legacyStyles}\n${bureauStyles}\n${directoryStyles}\n${conversationStyles}`),
+  return h("section", { className: "bureau-workbench" }, h("style", null, bureauStyles),
     h(BureauHeader, { t, labels, section, onSelect: changeSection, icon: h(Icon, { size: 24 }) }),
     h("div", { className: "bureau-workbench-body" },
       readError && h(PageLoadFailure, { message: t(readError), retryLabel: t("retry"), retry: refresh, busy: reading }),
@@ -230,10 +215,10 @@ export function apply(ctx: ClientContext): void {
   }
   function RoleHint({ sessionId }: { sessionId: string }) {
     const role = useSessionRole(sessionId)
-    return role ? h("span", { "data-bureau-session-role-hint": role.kind,
-      style: { display: "inline-flex", alignItems: "center", gap: 4 } },
-    h(SessionRoleIcon, { ...role, decorative: true }), role.label) : null
+    return role ? h("span", { "data-bureau-session-role-hint": role.kind },
+      h(SessionRoleIcon, { ...role, decorative: true }), role.label) : null
   }
+  ctx.effect(mountSessionRoleStyles, "bureau: sidebar role styles")
   ctx.effect(sessionRoles.start, "bureau: sidebar role snapshot")
   ctx.effect(() => ctx.slots.inject("sidebar.session.row.trailing", () => ctx.slots.register({
     name: "sidebar.session.row.trailing", id: "bureau.session-role", locale: id,

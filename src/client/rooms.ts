@@ -8,7 +8,6 @@ import { openRoomOwner, type RoomOwnerOpenError } from "./coordinator-request.js
 import { directoryRequest } from "./directory-request.js"
 import { InlineStatus, PageLoadFailure, PageLoading } from "./page-status.js"
 import { RoomInspector, StepIcon } from "./room-inspector.js"
-import { roomWorkbenchStyles } from "./room-styles.js"
 
 const h = React.createElement
 type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
@@ -32,8 +31,6 @@ interface Props {
   includeArchived: boolean; showArchived(value: boolean): void
   open(id: string, signal: AbortSignal): Promise<void>
 }
-
-export const roomStyles = roomWorkbenchStyles
 
 export function RoomPanel(props: Props) {
   const { labels, t, language, roomId: selected, selectRoom: select, includeArchived, showArchived } = props
@@ -114,7 +111,7 @@ export function RoomPanel(props: Props) {
   const time = new Intl.DateTimeFormat(language, { hour: "numeric", minute: "2-digit" })
   const fullDate = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
   const today = new Date().toDateString()
-  return h("div", { className: "bureau-rooms bureau", "data-bureau-room-thread": !missing && !!id && showThread },
+  return h("div", { className: "bureau-rooms", "data-bureau-room-thread": !missing && !!id && showThread },
     h("section", { className: "bureau-room-sidebar", "aria-label": labels.room },
       h("div", { className: "bureau-room-filters", role: "group", "aria-label": t("roomsFilter", labels) },
         h("button", { type: "button", ref: activeFilter, "aria-pressed": !archivedSegment, onClick: () => selectSegment(false) },
@@ -270,7 +267,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
             event.preventDefault(); event.stopPropagation(); if (!busy) cancelRename()
           }
         } },
-        h("input", { ref: titleInput, "aria-label": t("roomTitle"), value: title, readOnly: busy,
+        h("input", { ref: titleInput, className: "bureau-input", "aria-label": t("roomTitle"), value: title, readOnly: busy,
           onChange: (event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value) }),
         h("button", { type: "submit", className: "bureau-button", disabled: busy || !title.trim() }, t("save")),
         h("button", { type: "button", className: "bureau-button", disabled: busy, onClick: cancelRename }, t("roomCancel")))

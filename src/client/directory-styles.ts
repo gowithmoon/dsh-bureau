@@ -47,10 +47,7 @@ export const directoryStyles = `
   padding: 12px 20px;
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
-.bureau-workbench .bureau-button-danger {
-  background: var(--dsw-alias-state-error-tertiary);
-  color: var(--dsw-alias-state-error-primary);
-}
+.bureau-workbench .bureau-button-danger { color: var(--dsw-alias-state-error-primary); }
 .bureau-workbench .bureau-button-danger:hover { background: var(--dsw-alias-interactive-bg-hover-danger); }
 .bureau-control-note { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-more { position: relative; display: inline-flex; }
@@ -203,6 +200,8 @@ export const directoryStyles = `
   overflow-wrap: anywhere;
 }
 .bureau-workspace-option:has(:checked) { border-color: var(--dsw-alias-border-selected); }
+.bureau-workspace-option input { margin: 0; accent-color: var(--dsw-alias-button-primary-fill); }
+.bureau-workspace-option:has(:focus-visible) { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .bureau-workspace-option small { grid-column: 2; }
 .bureau-task-sessions { margin-block: 16px; padding-block: 12px; border-block: 1px solid var(--dsw-alias-border-l2); font: var(--dsw-font-xs-13); }
 .bureau-task-sessions h3 { margin: 0 0 6px; font: inherit; font-weight: 650; }

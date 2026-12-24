@@ -5,6 +5,15 @@ import { sessionRolesEvent, sessionRolesPath, type SessionRole, type SessionRole
 const h = React.createElement
 type SessionList = { getSnapshot(): { ids: readonly string[] }; subscribe(listener: () => void): () => void }
 
+export function mountSessionRoleStyles() {
+  const style = document.createElement("style")
+  style.textContent = `
+    [data-bureau-session-role-hint] { display: inline-flex; align-items: center; gap: 4px; }
+  `
+  document.head.append(style)
+  return () => style.remove()
+}
+
 /** One shared snapshot, refreshed by the native catalog and committed Bureau changes. */
 export function createSessionRoles(list: SessionList) {
   let snapshot: SessionRoles | undefined
