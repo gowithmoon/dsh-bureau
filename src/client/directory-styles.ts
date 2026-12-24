@@ -221,7 +221,7 @@ export const directoryStyles = `
   }
   .bureau-employees { padding-inline: 12px; }
   .bureau-employees-table :is(td, th, .bureau-employee-name-cell) { padding-inline: 6px; }
-  .bureau-employees-table td.bureau-employee-extra,
+  .bureau-employees-table .bureau-employee-extra,
   .bureau-employee-status .bureau-control-note { display: none; }
   .bureau-employee-actions { gap: 2px; }
 }
@@ -280,7 +280,7 @@ export const directoryStyles = `
   .bureau-departments { padding-inline: 12px; }
   .bureau-departments-summary { flex-basis: 100%; }
   .bureau-departments-table :is(td, th) { padding-inline: 6px; }
-  .bureau-departments-table td.bureau-department-count { display: none; }
+  .bureau-departments-table .bureau-department-count { display: none; }
   .bureau-department-actions { gap: 2px; }
 }
 `
