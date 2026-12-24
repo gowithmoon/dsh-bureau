@@ -7,6 +7,7 @@ import { decodeDepartment, decodeEmployee } from "./directory-validation.js"
 import type { openRoomMessages } from "./room-messages.js"
 import { serialQueue, StorageError } from "./storage.js"
 import type { WakeWarning } from "../shared/rooms.js"
+import { planRoomWakes, type RoomWakeTarget } from "../shared/room-rules.js"
 import { memberHistory } from "./member-history.js"
 
 const messages = {
@@ -42,7 +43,7 @@ function integer(value: unknown, fallback: number, min: number, max: number) {
 }
 interface MessageInput { content?: unknown; mentions?: unknown; kind?: unknown }
 export type RoomWake = {
-  room: Room; target: string; reason: "mention" | "report" | "user" | "error"
+  room: Room; target: string; reason: RoomWakeTarget["reason"] | "error"
   author: Pick<RoomMessage, "senderKind" | "senderName">
 }
 export type { WakeWarning } from "../shared/rooms.js"
@@ -217,14 +218,13 @@ export function createRooms(deps: Dependencies) {
       (kind !== "text" && !(kind === "report" && author.senderKind === "employee"))) throw new RoomError("invalid_input")
     const mentions = ids(input.mentions, true)
     if (mentions.some(id => id !== "coordinator" && !room.participantIds.includes(id))) throw new RoomError("invalid_input")
-    const targets = new Map<string, RoomWake["reason"]>(mentions.map(id => [id, "mention"]))
-    if (kind === "report") targets.set("coordinator", "report")
-    if (author.senderKind === "user" && !mentions.length) targets.set("coordinator", "user")
-    targets.delete(author.senderKind === "coordinator" ? "coordinator" : author.senderEmployeeId ?? "")
-    const requests = [...targets].flatMap(([target, reason]): RoomWake[] => {
-      if (target !== "coordinator" && employees.get(target)?.disabled !== false) return []
-      return [{ room, target, reason, author: { senderKind: author.senderKind, senderName: author.senderName } }]
+    const participants = mentions.flatMap(id => {
+      const employee = id === "coordinator" ? undefined : employees.get(id)
+      return employee ? [{ id, disabled: employee.disabled }] : []
     })
+    const { targets } = planRoomWakes({ archived: room.archived, participants }, { ...author, kind, mentions })
+    const requests: RoomWake[] = targets.map(target => ({ room, ...target,
+      author: { senderKind: author.senderKind, senderName: author.senderName } }))
     const saved = deps.messages.append(room.id, { content, mentions, kind, ...author }, deps.wake ? requests : [])
     deps.onChange?.(room.id)
     return { saved, requests }
