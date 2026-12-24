@@ -6,6 +6,7 @@ import { DepartmentPanel, EmployeePanel } from "./directory.js"
 import { ConversationPanel, type Translate } from "./coordinator.js"
 import { coordinatorRequest } from "./coordinator-request.js"
 import { bureauStyles } from "./bureau-styles.js"
+import { directoryStyles } from "./directory-styles.js"
 import { BureauHeader, type BureauSection } from "./bureau-header.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
 import { SettingsPanel } from "./settings.js"
@@ -139,14 +140,14 @@ function Page({ ctx, t, target, reportLabels }: {
     select(next)
     refresh()
   }
-  return h("section", { className: "bureau-workbench" }, h("style", null, `${legacyStyles}\n${bureauStyles}`),
+  return h("section", { className: "bureau-workbench" }, h("style", null, `${legacyStyles}\n${bureauStyles}\n${directoryStyles}`),
     h(BureauHeader, { t, labels, section, onSelect: changeSection, icon: h(Icon, { size: 24 }) }),
     h("div", { className: "bureau-workbench-body" },
       readError && h(PageLoadFailure, { message: t(readError), retryLabel: t("retry"), retry: refresh, busy: reading }),
       reading && (!snapshot || readError) && h(PageLoading, { message: t(readError ? "pageLoading" : "loading") }),
       snapshot && (section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, edits: labelEdits,
         setEdits: setLabelEdits, setLabels: updateLabels, t })
-        : h("div", { className: "bureau" },
+        : h("div", { className: section === "employee" ? undefined : "bureau" },
           section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
             setPath: setWorkspacePath, open: openNativeSession })
             : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
