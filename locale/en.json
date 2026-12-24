@@ -67,6 +67,7 @@
     "messageMention": "Mention someone",
     "messageSendFailed": "Could not confirm that the message was saved. Check the message history before trying again.",
     "message_session_unavailable": "A saved message could not wake {target}: their session is unavailable.",
-    "message_wake_failed": "A saved message could not wake {target}: delivery failed."
+    "message_wake_failed": "A saved message could not wake {target}: delivery failed.",
+    "message_owner_wake_failed": "Your message was saved. The owning {coordinator} conversation is currently unavailable for wake delivery."
   }
 }

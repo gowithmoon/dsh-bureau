@@ -189,9 +189,9 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
       message.kind === "report" && ` · ${labels.report}`,
       h("time", { dateTime: new Date(message.createdAt).toISOString() }, date.format(message.createdAt)),
       h("p", { className: "bureau-message-text" }, message.content)))) : h("p", null, t("messagesEmpty"))),
-    wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, t(`message_${code}`, {
-      target: targets.find(item => item.id === target)?.name ?? target,
-    }))),
+    wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, target === "coordinator"
+      ? t("message_owner_wake_failed", { coordinator: labels.coordinator })
+      : t(`message_${code}`, { target: targets.find(item => item.id === target)?.name ?? target }))),
     !room.archived && h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
       h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
