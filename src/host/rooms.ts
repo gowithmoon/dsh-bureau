@@ -251,6 +251,13 @@ export function createRooms(deps: Dependencies) {
     return { ...saved, notified, ...(warnings.length && { warnings }) }
   }
   return {
+    validateStorage() {
+      records()
+      taskRecords()
+      for (const [key, card] of progress.entries()) if (key !== card.roomId) throw new StorageError("storage_invalid")
+      for (const [key, cursor] of cursors.entries())
+        if (key !== cursorKey(cursor.roomId, cursor.sessionId)) throw new StorageError("storage_invalid")
+    },
     wakes: deps.messages.wakes,
     wasMember: (id: string) => memberHistory(deps.storage).get(id) === true,
     clearWakeWarning(roomId: string, target: string) {
@@ -258,7 +265,10 @@ export function createRooms(deps: Dependencies) {
     },
     async recoverWake(roomId: string, target: string) {
       const batch = deps.messages.wakes.next(roomId, target)
-      if (batch) await deliver({ room: find(roomId), target, reason: batch.reason,
+      if (!batch) return
+      const room = table.get(roomId)
+      if (!room) { deps.messages.wakes.cancel(roomId, target); return }
+      await deliver({ room, target, reason: batch.reason,
         author: { senderKind: batch.senderKind, senderName: batch.senderName ?? undefined } })
     },
     async taskSession(sessionId: string) {

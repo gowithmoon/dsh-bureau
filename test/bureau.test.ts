@@ -1,5 +1,12 @@
-import { expect, test } from "vitest"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { expect, test, vi } from "vitest"
 import { createBureau } from "../src/host/bureau.js"
+import type { BureauStorageDomain } from "../src/host/bureau-storage.js"
+import { apply } from "../src/host/index.js"
+import { openRoomMessages } from "../src/host/room-messages.js"
 import { memoryCapabilities } from "./memory-capabilities.js"
 
 test("Bureau reports whether its domain storage is ready", async () => {
@@ -8,3 +15,126 @@ test("Bureau reports whether its domain storage is ready", async () => {
   const unavailable = createBureau(memoryCapabilities({ storageReady: false }))
   await expect(unavailable.status()).resolves.toEqual({ ready: false })
 })
+
+type Host = Parameters<typeof apply>[0]
+type Domain = Awaited<ReturnType<BureauStorageDomain["open"]>>
+
+async function boot(run: (bureau: ReturnType<typeof createBureau>, tables: Map<string, Map<string, unknown>>, home: string) => Promise<void>,
+  seed: (tables: Map<string, Map<string, unknown>>, home: string) => void | Promise<void>, install?: Host["inject"]) {
+  const home = await mkdtemp(join(tmpdir(), "bureau-startup-"))
+  const tables = new Map<string, Map<string, unknown>>()
+  const dispose: (() => void | Promise<void>)[] = []
+  const storage: BureauStorageDomain = { async open() {
+    return { async close() {}, table(name) {
+      const rows = tables.get(name) ?? new Map<string, unknown>()
+      tables.set(name, rows)
+      return { entries: () => rows.entries(), get: key => rows.get(key),
+        async put(key, value) { rows.set(key, value) }, async delete(key) { return rows.delete(key) } }
+    } } satisfies Domain
+  } }
+  let bureau!: ReturnType<typeof createBureau>
+  try {
+    await seed(tables, home)
+    apply({ profileContext: { home }, provide: (_name, value) => { bureau = value },
+      effect: acquire => { dispose.push(acquire()) }, inject: install ?? (() => {}), get(name) { return name === "storageDomain" ? storage : undefined },
+    } satisfies Host)
+    await run(bureau, tables, home)
+  } finally {
+    for (const release of dispose.reverse()) await release()
+    await rm(home, { recursive: true, force: true })
+  }
+}
+
+test("Bureau rejects an unsupported domain record at startup before directory seeding", async () => {
+  await boot(async (bureau, tables) => {
+    await expect(bureau.status()).resolves.toEqual({ ready: false, code: "storage_incompatible" })
+    await expect(bureau.directory()).rejects.toMatchObject({ code: "storage_incompatible" })
+    expect(tables.get("departments")?.size ?? 0).toBe(0)
+  }, tables => { tables.set("progress", new Map([["room", { version: 999, value: {} }]])) })
+})
+
+test("reload restores the coordinator role on an already open native conversation and releases it again", async () => {
+  const release = vi.fn()
+  const register = vi.fn(() => release)
+  const section = vi.fn(() => release)
+  const ctx = { tools: { register }, systemPrompt: { section }, on: () => release }
+  const agent = { id: "owner", ctx }
+  const cleanup: (() => void)[] = []
+  const inject = ((deps: string[], setup: (value: unknown) => void) => {
+    if (!deps.includes("sessionQuery")) return
+    setup({ agents: { list: () => [agent] }, effect: (acquire: () => () => void) => { cleanup.push(acquire()) }, on() {}, inject() {} })
+  }) as Host["inject"]
+  await boot(async bureau => {
+    await expect(bureau.status()).resolves.toEqual({ ready: true })
+    await vi.waitFor(() => expect(section).toHaveBeenCalledWith(expect.objectContaining({ name: "bureau_coordinator" })))
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ name: "bureau_read_room" }))
+    for (const dispose of cleanup) dispose()
+    expect(release).toHaveBeenCalled()
+  }, tables => { tables.set("state", new Map([["coordinator-bindings", { version: 1,
+    value: [{ kind: "coordinator", sessionId: "owner", preset: "default", createdAt: 1,
+      workspace: { path: "/workspace", name: "Workspace" } }] }]])) }, inject)
+})
+
+test.each([999, 0])("Bureau rejects an existing foreign SQLite database at version %s without initializing it", async version => {
+  await boot(async (bureau, tables, home) => {
+    await expect(bureau.status()).resolves.toEqual({ ready: false, code: "storage_incompatible" })
+    await expect(bureau.directory()).rejects.toMatchObject({ code: "storage_incompatible" })
+    expect(tables.get("departments")?.size ?? 0).toBe(0)
+    const db = new DatabaseSync(join(home, "data", "bureau", "messages.db"), { readOnly: true })
+    try {
+      expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(version)
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name").all())
+        .toEqual([{ name: "foreign_data" }])
+    } finally { db.close() }
+  }, async (_tables, home) => {
+    const path = join(home, "data", "bureau")
+    await mkdir(path, { recursive: true })
+    const db = new DatabaseSync(join(path, "messages.db"))
+    try { db.exec(`CREATE TABLE foreign_data (value TEXT); PRAGMA user_version = ${version}`) }
+    finally { db.close() }
+  })
+})
+
+test("Bureau unbinds orphan task and direct sessions while retaining valid room work", async () => {
+  await boot(async (bureau, tables) => {
+    await expect(bureau.status()).resolves.toEqual({ ready: true })
+    const rooms = await bureau.rooms()
+    await expect(rooms.taskSession("active-task")).resolves.toMatchObject({ employeeId: "member", roomId: "room" })
+    await expect(rooms.taskSession("deleted-member-task")).resolves.toBeUndefined()
+    await expect(rooms.taskSession("deleted-room-task")).resolves.toBeUndefined()
+    expect(rooms.wasMember("deleted-member-task")).toBe(true)
+    expect(rooms.wasMember("deleted-room-task")).toBe(true)
+    expect(rooms.wasMember("deleted-direct")).toBe(true)
+    expect(await (await bureau.storage()).state("direct-bindings").get()).toMatchObject({ value: [{ sessionId: "active-direct" }] })
+    expect(tables.get("room_sessions")?.size).toBe(1)
+    await expect(rooms.details("room")).resolves.toMatchObject({ progress: { steps: [{ title: "Continue", status: "running" }] } })
+    await expect(rooms.readRoom("active-task", "room", {})).resolves.toMatchObject({ messages: [{ seq: 2, content: "Unread" }] })
+    await expect(rooms.readMessages("room", {})).resolves.toMatchObject({ messages: [{ seq: 1, content: "Read" }, { seq: 2, content: "Unread" }] })
+  }, (tables, home) => seedWork(tables, home))
+})
+
+async function seedWork(tables: Map<string, Map<string, unknown>>, home: string) {
+  const set = (table: string, rows: Record<string, unknown>) =>
+    tables.set(table, new Map(Object.entries(rows).map(([key, value]) => [key, { version: 1, value }])))
+  set("employees", { member: { id: "member", name: "Member", title: "", persona: "", departmentIds: [], skills: [], mcp: [],
+    disabled: false, createdAt: 1, updatedAt: 1 } })
+  set("rooms", { room: { id: "room", title: "Work", ownerSessionId: "owner", workspacePath: "/workspace",
+    participantIds: ["member", "deleted"], createdAt: 1, updatedAt: 1, archived: false } })
+  set("room_sessions", {
+    "active-task": { sessionId: "active-task", employeeId: "member", roomId: "room" },
+    "deleted-member-task": { sessionId: "deleted-member-task", employeeId: "deleted", roomId: "room" },
+    "deleted-room-task": { sessionId: "deleted-room-task", employeeId: "member", roomId: "deleted-room" },
+  })
+  set("progress", { room: { roomId: "room", updatedAt: 1, steps: [{ title: "Continue", status: "running" }] } })
+  set("read_cursors", { "WyJyb29tIiwiYWN0aXZlLXRhc2siXQ": { roomId: "room", sessionId: "active-task", lastReadSeq: 1 } })
+  set("state", { "direct-bindings": [
+    { sessionId: "active-direct", employeeId: "member", cwd: "/workspace", preset: "default" },
+    { sessionId: "deleted-direct", employeeId: "deleted", cwd: "/workspace", preset: "default" },
+  ] })
+  const directory = join(home, "data", "bureau")
+  await mkdir(directory, { recursive: true })
+  const db = openRoomMessages(join(directory, "messages.db"))
+  try {
+    for (const content of ["Read", "Unread"]) db.append("room", { kind: "text", senderKind: "user", content, mentions: [] })
+  } finally { db.close() }
+}

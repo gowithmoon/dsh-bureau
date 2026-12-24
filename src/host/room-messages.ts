@@ -13,8 +13,10 @@ export type WakeBatch = {
 export function openRoomMessages(path: string) {
   const db = new DatabaseSync(path)
   try {
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; BEGIN IMMEDIATE")
+    db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE")
     const version = db.prepare("PRAGMA user_version").get()?.user_version
+    if (version === 0 && db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get())
+      throw new StorageError("storage_incompatible")
     if (version === 0) db.exec(`
       CREATE TABLE messages (
         id TEXT PRIMARY KEY, room_id TEXT NOT NULL, seq INTEGER NOT NULL,
@@ -43,6 +45,7 @@ export function openRoomMessages(path: string) {
       PRAGMA user_version = 3;
     `)
     db.exec("COMMIT")
+    db.exec("PRAGMA journal_mode = WAL")
     // The room/seq index supplies MAX and keyset pagination. A single statement assigns and inserts the next seq atomically.
     const insert = db.prepare(`INSERT INTO messages
       (id, room_id, seq, sender_kind, sender_employee_id, sender_name, kind, content, mentions, created_at)
