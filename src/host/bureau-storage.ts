@@ -51,7 +51,12 @@ function storageFrom(rawTable: (name: TableName) => RawTable) {
 }
 export type BureauStorage = ReturnType<typeof storageFrom>
 export async function openBureauStorage(facility: BureauStorageDomain) {
-  const domain = await facility.open(spec)
+  const domain = await facility.open(spec).catch((error: unknown) => {
+    const code = (error as { code?: unknown } | null)?.code
+    if (code === "version-mismatch") throw new StorageError("storage_incompatible")
+    if (code === "invalid-record" || code === "malformed-medium") throw new StorageError("storage_invalid")
+    throw error
+  })
   return { ...storageFrom(name => domain.table(name)), close: () => domain.close() }
 }
 export function memoryBureauStorage(): BureauStorage {

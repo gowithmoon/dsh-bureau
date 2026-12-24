@@ -201,7 +201,12 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     })
     ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") recoverSoon(agent.id) })
     ctx.effect(() => {
-      void bureau.rooms().then(rooms => rooms.pruneTaskSessions()).then(() => Promise.all(ctx.agents.list().map(attach)))
+      void bureau.rooms().then(async () => {
+        if (!live) return
+        await Promise.all(ctx.agents.list().map(agent => attach(agent).catch(error => {
+          if (live) console.error("Bureau could not restore a task session scope", error)
+        })))
+      })
         .then(() => recover())
         .catch(error => { if (live) console.error("Bureau could not restore task session scopes", error) })
       return () => {
