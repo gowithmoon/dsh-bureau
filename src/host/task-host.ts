@@ -155,19 +155,23 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         // A crash after followup may leave the claim in Bureau. The native
          // append-only inbox receipt survives both consumption and restart.
         const received = batch.claimed && hasWakeReceipt(await agent.session.readEvents(), batch.id)
-        if (batch.claimed && !received && !await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
-          return "skipped"
-        }
         if (!live) return "session_unavailable"
         if (unavailable.has(agent)) return restoreFailure
         if (!received) {
-          if (agent.status === "running") return
           const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
           const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]
           const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
-          wakes.claim(batch.id)
-          agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+          const handoff = await rooms.dispatchWake(roomId, target, () => {
+            if (!live) return "session_unavailable"
+            if (unavailable.has(agent)) return restoreFailure
+            if (agent.status === "running") return "deferred"
+            wakes.claim(batch.id)
+            agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+            return "sent"
+          })
+          if (handoff === undefined) return "skipped"
+          if (handoff === "deferred") return
+          if (handoff !== "sent") return handoff
         }
         if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
         if (live) { wakes.acknowledge(batch.id); rooms.clearWakeWarning(roomId, target) }

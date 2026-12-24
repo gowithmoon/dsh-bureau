@@ -15,7 +15,7 @@ import { roomsHandler } from "../src/host/rooms-http.js"
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose() })
 
-function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<typeof createRooms>[0]["wake"]) {
+function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<typeof createRooms>[0]["wake"], onChange?: (id: string) => void) {
   const temp = mkdtempSync(join(tmpdir(), "bureau-rooms-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages: ReturnType<typeof openRoomMessages> | undefined
@@ -26,7 +26,7 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
     const directory = createDirectory({ storage, skills: { list: async () => [] }, mcp: { list: async () => [] },
       async onEmployeeDelete(id) { await rooms.removeEmployee(id); await beforeEmployeeDelete?.() } })
     const rooms = createRooms({ storage, directory, messages: messages ??= openRoomMessages(join(temp, "messages.db")),
-      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake,
+      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake, onChange,
       isDirect: async id => id === "direct-a",
       workspaces: async () => [{ path: "/registered", name: "Registered" }],
     })
@@ -128,6 +128,73 @@ it("upgrades v3 message history and retries the same failure when durable wake e
     { seq: 2, kind: "error", content: "Lin：任务回合异常结束，请在原生会话中查看详情。" },
   ])
   await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
+})
+
+it("hides archived rooms by default, persists the state across reopen, and restores idempotently", async () => {
+  const { open, close } = fixture()
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered" })
+  await expect(rooms.archive("missing")).rejects.toMatchObject({ code: "unknown_room" })
+  await expect(rooms.restore("missing")).rejects.toMatchObject({ code: "unknown_room" })
+  const archived = await rooms.archive(room.id)
+  expect(archived.archived).toBe(true)
+  expect(await rooms.archive(room.id)).toEqual(archived)
+  expect(await rooms.list()).toEqual([])
+  expect(await rooms.list({ includeArchived: true })).toMatchObject([archived])
+  expect(await rooms.list({ archivedOnly: true })).toMatchObject([archived])
+  close()
+  const reopened = await open().rooms()
+  expect((await reopened.details(room.id)).room).toEqual(archived)
+  const restored = await reopened.restore(room.id)
+  expect(restored.archived).toBe(false)
+  expect(await reopened.restore(room.id)).toEqual(restored)
+  expect(await reopened.list()).toMatchObject([restored])
+  expect(await reopened.list({ archivedOnly: true })).toEqual([])
+})
+
+it("discards scheduled and recovered wakes while archived and preserves historical state and read cursors", async () => {
+  const wake = vi.fn().mockResolvedValue(undefined)
+  const onChange = vi.fn()
+  const { open, close } = fixture(undefined, wake, onChange)
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [member] } = await directory.setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  await rooms.bindRoomSession(room.id, member!.id, "task")
+  await rooms.setProgress("coordinator-a", room.id, [{ title: "Ship", status: "done" }])
+  await rooms.queueUserMessage(room.id, { content: "History", mentions: [member!.id] })
+  await rooms.archive(room.id)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(wake).not.toHaveBeenCalled()
+  const before = await rooms.details(room.id)
+  const history = await rooms.readMessages(room.id, {})
+  onChange.mockClear()
+  for (const operation of [
+    () => rooms.postUserMessage(room.id, { content: "No", mentions: [member!.id] }),
+    () => rooms.queueUserMessage(room.id, { content: "No" }),
+    () => rooms.sendMessage("coordinator-a", room.id, { content: "No" }),
+    () => rooms.sendMessage("task", room.id, { content: "No", kind: "report" }),
+    () => rooms.addParticipants("coordinator-a", room.id, []),
+    () => rooms.setProgress("coordinator-a", room.id, []),
+    () => rooms.rename(room.id, "No"),
+  ]) await expect(operation()).rejects.toMatchObject({ code: "room_archived" })
+  expect(await rooms.readMessages(room.id, {})).toEqual(history)
+  expect(onChange).not.toHaveBeenCalled()
+  expect((await rooms.readRoom("task", room.id, {})).messages).toHaveLength(1)
+  close()
+  const reopenedBureau = open()
+  const reopened = await reopenedBureau.rooms()
+  await reopened.recoverWake(room.id, member!.id)
+  expect(wake).not.toHaveBeenCalled()
+  await reopened.restore(room.id)
+  expect((await reopened.details(room.id)).participants).toEqual(before.participants)
+  expect((await reopened.details(room.id)).progress).toEqual(before.progress)
+  expect(await reopened.readMessages(room.id, {})).toEqual(history)
+  expect((await reopened.readRoom("task", room.id, {})).messages).toEqual([])
+  await reopened.archive(room.id)
+  await (await reopenedBureau.directory()).execute({ action: "employee.delete", id: member!.id, confirmed: true })
+  expect((await reopened.details(room.id)).participants).toEqual([])
 })
 
 it("rejects a send when its durable intent cannot be stored and admits a clean retry", async () => {
