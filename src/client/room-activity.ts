@@ -1,35 +1,20 @@
 import * as React from "react"
 import type { Labels } from "../shared/coordinator.js"
-import { maxMessageChars, roomsPath, type MessagePage, type ProgressCard, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
+import type { DirectorySnapshot } from "../shared/directory.js"
+import { roomsPath, type MessagePage, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
-import { sendRoomDraft, type Draft, type SendError } from "./room-send.js"
+import { RoomComposer } from "./room-composer.js"
+import { groupRoomMessages, splitRoomMentions } from "./room-message-view.js"
+import type { Draft } from "./room-send.js"
+import { PageLoadFailure, PageLoading } from "./page-status.js"
+import { SessionRoleIcon } from "./session-roles.js"
 
 const h = React.createElement
-export const progressStyles = `
-  .bureau-progress {margin-block:12px;overflow-wrap:anywhere}
-  .bureau-progress summary {cursor:pointer;font-weight:600}
-  .bureau-step {display:inline-block;border:1px solid currentColor;border-radius:.5em;padding:0 .4em;font-size:.875em}
-  .bureau-step-running {border-style:dashed} .bureau-step-done {opacity:.75}
-  .bureau-step-blocked {border-width:2px} .bureau-step-failed {border-width:3px}
-  .bureau-progress-detail {white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 12px}
-`
-export const roomActivityStyles = `
-  ${progressStyles}
-  .bureau-message-text {white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 12px}
-  .bureau-message-list {list-style:none;padding:0}
-  .bureau-message-list time {margin-inline-start:.6em;font-size:.875em}
-  .bureau-message-error {border-inline-start:3px solid currentColor;padding-inline-start:.65em}
-  .bureau-compose textarea {display:block;width:100%;box-sizing:border-box;margin-block:6px;resize:vertical}
-  .bureau-mentions {display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin-block:.4rem}
-`
-
-export function RoomProgress({ label, t, progress, inline = false }: { label: string; t: Translate; progress: ProgressCard | null; inline?: boolean }) {
-  const content = progress?.steps.length ? h("ol", null, progress.steps.map((step, index) => h("li", { key: index },
-      h("strong", null, step.title), " ", h("span", { className: `bureau-step bureau-step-${step.status}` }, t(`progress_${step.status}`)),
-      step.detail && h("p", { className: "bureau-progress-detail" }, step.detail))))
-    : h("p", null, t("progressEmpty", { progress: label }))
-  return inline ? h("div", { className: "bureau-progress" }, content)
-    : h("details", { className: "bureau-progress", open: true }, h("summary", null, label), content)
+interface History { messages: RoomMessage[]; older: boolean }
+export interface RoomThreadMemory {
+  draft: Draft
+  history?: History
+  scroll?: { top: number; atEnd: boolean }
 }
 
 async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq: number } | { afterSeq: number }): Promise<MessagePage> {
@@ -42,79 +27,26 @@ async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq:
   return response.json()
 }
 
-interface History { messages: RoomMessage[]; older: boolean }
-interface Edit { text: string; start: number; end: number; kind: string }
-function editDraft(previous: Draft, text: string, edit: Edit | undefined): Draft {
-  if (!edit || edit.text !== previous.text) return { text, mentions: [] }
-  let { start, end } = edit
-  const offset = text.length - previous.text.length
-  switch (edit.kind) {
-    case "deleteContentBackward": case "deleteWordBackward":
-      if (start === end) start += offset
-      break
-    case "deleteContentForward": case "deleteWordForward":
-      if (start === end) end -= offset
-      break
-    case "deleteByCut": case "insertText": case "insertFromPaste": case "insertLineBreak":
-    case "insertCompositionText":
-      break
-    default: return { text, mentions: [] }
-  }
-  if (start < 0 || end > previous.text.length || end + offset < start ||
-    text.slice(0, start) !== previous.text.slice(0, start) || text.slice(end + offset) !== previous.text.slice(end))
-    return { text, mentions: [] }
-  return { text, mentions: previous.mentions.flatMap(mention => {
-    const next = mention.end <= start ? mention
-      : mention.start >= end ? { ...mention, start: mention.start + offset, end: mention.end + offset } : undefined
-    // Editing at either edge must not turn a selected name into a different token.
-    if (!next || (next.start > 0 && !/\s/u.test(text[next.start - 1]!)) ||
-      (next.end < text.length && !/\s/u.test(text[next.end]!))) return []
-    return [next]
-  }) }
-}
-export function RoomMessages({ detail, labels, t, language, activity }: { detail: RoomDetails; labels: Labels; t: Translate; language: string; activity: number }) {
+export function RoomMessages({ detail, labels, t, language, activity, visible, memory, directory }: {
+  detail: RoomDetails; labels: Labels; t: Translate; language: string; activity: number
+  visible: boolean; memory: RoomThreadMemory; directory?: DirectorySnapshot
+}) {
   const { room, participants, wakeWarnings } = detail
-  const [history, setHistory] = React.useState<History>()
-  const current = React.useRef<History | undefined>(undefined)
+  const [history, setHistory] = React.useState(memory.history)
   const [olderLoading, setOlderLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(false)
-  const [draft, setDraft] = React.useState<Draft>({ text: "", mentions: [] })
-  const [caret, setCaret] = React.useState<number>()
-  const input = React.useRef<HTMLTextAreaElement>(null)
-  const currentEdit = React.useRef<Edit | undefined>(undefined)
-  React.useLayoutEffect(() => {
-    const element = input.current
-    if (!element) return
-    // Native beforeinput covers deletion; React’s synthetic beforeInput only covers text insertion.
-    const capture = (event: InputEvent) => {
-      const edit = { text: element.value, start: element.selectionStart, end: element.selectionEnd, kind: event.inputType }
-      currentEdit.current = edit
-      setTimeout(() => { if (currentEdit.current === edit) currentEdit.current = undefined }, 0)
-    }
-    element.addEventListener("beforeinput", capture)
-    return () => element.removeEventListener("beforeinput", capture)
-  }, [])
-  const nextCaret = React.useRef<number | undefined>(undefined)
-  React.useLayoutEffect(() => {
-    if (nextCaret.current === undefined) return
-    input.current?.focus()
-    input.current?.setSelectionRange(nextCaret.current, nextCaret.current)
-    nextCaret.current = undefined
-  }, [draft])
-  const [sending, setSending] = React.useState(false)
-  const [sendError, setSendError] = React.useState<SendError>()
-  const messageLimitId = React.useId()
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
   const pendingHistory = React.useRef<AbortController | undefined>(undefined)
-  const pendingSend = React.useRef<AbortController | undefined>(undefined)
-  React.useEffect(() => () => { pendingHistory.current?.abort(); pendingSend.current?.abort() }, [])
+  const scrollBox = React.useRef<HTMLDivElement>(null)
+  const prependHeight = React.useRef<number | undefined>(undefined)
+  React.useEffect(() => () => pendingHistory.current?.abort(), [])
 
-  function store(next: History) { current.current = next; setHistory(next) }
+  function store(next: History) { memory.history = next; setHistory(next) }
   React.useEffect(() => {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
     async function load() {
-      const start = current.current?.messages[0]?.seq
+      const start = memory.history?.messages[0]?.seq
       if (start === undefined) {
         const result = await page(room.id, signal)
         if (!controller.signal.aborted) store({ messages: result.messages, older: result.hasMore })
@@ -128,7 +60,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
           afterSeq = result.nextAfterSeq
         }
         if (!controller.signal.aborted) {
-          const loaded = current.current!
+          const loaded = memory.history!
           store({ messages: [...loaded.messages.filter(message => message.seq < start), ...refreshed], older: loaded.older })
         }
       }
@@ -136,88 +68,83 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     }
     void load().catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
-  }, [room.id, activity, revision])
+  }, [room.id, activity, revision, memory])
+
+  const rememberScroll = React.useCallback((element: HTMLElement) => {
+    if (!element.clientHeight) return
+    memory.scroll = { top: element.scrollTop, atEnd: element.scrollHeight - element.clientHeight - element.scrollTop <= 2 }
+  }, [memory])
+  React.useLayoutEffect(() => {
+    const element = scrollBox.current
+    if (!history || !element?.clientHeight) { prependHeight.current = undefined; return }
+    const previousHeight = prependHeight.current
+    prependHeight.current = undefined
+    element.scrollTop = previousHeight !== undefined ? (memory.scroll?.top ?? 0) + element.scrollHeight - previousHeight
+      : !memory.scroll || memory.scroll.atEnd ? element.scrollHeight : memory.scroll.top
+    rememberScroll(element)
+  }, [history, visible, memory, rememberScroll])
 
   async function loadOlder() {
-    const beforeSeq = current.current?.messages[0]?.seq
+    const beforeSeq = memory.history?.messages[0]?.seq
     if (pendingHistory.current || beforeSeq === undefined) return
     const controller = new AbortController()
     pendingHistory.current = controller; setOlderLoading(true); setFailed(false)
     try {
       const result = await page(room.id, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { beforeSeq })
-      if (!controller.signal.aborted) store({ messages: [...result.messages, ...current.current!.messages], older: result.hasMore })
+      if (!controller.signal.aborted) {
+        if (scrollBox.current?.clientHeight) prependHeight.current = scrollBox.current.scrollHeight
+        store({ messages: [...result.messages, ...memory.history!.messages], older: result.hasMore })
+      }
     } catch { if (!controller.signal.aborted) setFailed(true) }
     finally { pendingHistory.current = undefined; if (!controller.signal.aborted) { setOlderLoading(false); refresh() } }
   }
 
-  async function send(event: React.FormEvent) {
-    event.preventDefault()
-    if (room.archived || pendingSend.current || !draft.text.trim()) return
-    const controller = new AbortController()
-    pendingSend.current = controller; setSending(true); setSendError(undefined)
-    try {
-      const result = await sendRoomDraft(new URL(roomsPath, document.baseURI), room.id, draft,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
-      if (!controller.signal.aborted) {
-        if (result.error) setSendError(result.error)
-        else { setDraft(result.draft); setCaret(undefined); refresh() }
-      }
-    } finally { pendingSend.current = undefined; if (!controller.signal.aborted) setSending(false) }
-  }
+  const knownPeople = new Map(directory?.employees.map(person => [person.id, person.name]))
+  for (const person of participants) knownPeople.set(person.id, person.name)
+  knownPeople.set("coordinator", labels.coordinator)
+  return h(React.Fragment, null,
+    h("div", { ref: scrollBox, className: "bureau-room-timeline", role: "region", tabIndex: 0, "aria-label": t("roomMessages"),
+      onScroll: (event: React.UIEvent<HTMLDivElement>) => rememberScroll(event.currentTarget) },
+      failed && h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: refresh }),
+      !failed && !history && h(PageLoading, { message: t("messagesLoading") }),
+      history?.older && h("button", { type: "button", className: "bureau-button bureau-room-older", disabled: olderLoading,
+        onClick: () => void loadOlder() }, t("messagesOlder")),
+      history && (history.messages.length
+        ? h(MessageTimeline, { messages: history.messages, participants, peopleNames: knownPeople, labels, t, language })
+        : h("p", { className: "bureau-room-messages-empty" }, t("messagesEmpty")))),
+    !!wakeWarnings?.length && h("div", { className: "bureau-room-warnings" }, wakeWarnings.map(({ target, code }) =>
+      h("p", { key: target, role: "alert" }, t(`message_${code}`, { target: knownPeople.get(target) ?? target })))),
+    !room.archived && h(RoomComposer, { detail, labels, t, language, directory, memory, onSent: refresh }))
+}
 
-  const targets = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
-  const before = caret === undefined ? undefined : draft.text.slice(0, caret).match(/(?:^|\s)@([^\s@]*)$/u)
-  const mentionStart = before && caret !== undefined ? caret - before[1]!.length - 1 : undefined
-  const options = before && mentionStart !== undefined && !draft.mentions.some(item => item.start <= mentionStart && mentionStart < item.end)
-    ? targets.filter(item => item.name.toLocaleLowerCase(language).includes(before[1]!.toLocaleLowerCase(language))) : []
-  function insertMention(id: string, name: string) {
-    if (caret === undefined || mentionStart === undefined) return
-    const value = `@${name}`
-    const updated = editDraft(draft, draft.text.slice(0, mentionStart) + value + " " + draft.text.slice(caret),
-      { text: draft.text, start: mentionStart, end: caret, kind: "insertText" })
-    if (updated.text.length > maxMessageChars) return
-    setDraft({ text: updated.text, mentions: [...updated.mentions, { id, start: mentionStart, end: mentionStart + value.length }] })
-    nextCaret.current = mentionStart + value.length + 1
-    setCaret(undefined)
-  }
-  const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
-  const author = (message: RoomMessage) => message.senderName ?? (message.senderKind === "coordinator" ? labels.coordinator
-    : message.senderKind === "employee" ? labels.employee : t(`message_${message.senderKind}`))
-  return h("section", null, h("h4", null, t("roomMessages")),
-    failed && h("p", { role: "alert" }, t("failed"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
-    !failed && !history && h("p", { role: "status" }, t("messagesLoading")),
-    history?.older && h("button", { type: "button", disabled: olderLoading, onClick: () => void loadOlder() }, t("messagesOlder")),
-    history && (history.messages.length ? h("ol", { className: "bureau-message-list" }, history.messages.map(message => h("li", {
-      key: message.id, className: message.kind === "error" ? "bureau-message-error" : undefined,
-    },
-      h("strong", null, author(message)), message.senderDeleted ? ` (${t("messageDeleted")})`
-        : message.senderTitle && ` · ${message.senderTitle}`,
-      message.kind === "report" && ` · ${labels.report}`,
-      message.kind === "error" && h("strong", null, ` · ${t("message_error")}`),
-      h("time", { dateTime: new Date(message.createdAt).toISOString() }, date.format(message.createdAt)),
-      h("p", { className: "bureau-message-text" }, message.content)))) : h("p", null, t("messagesEmpty"))),
-    wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, target === "coordinator"
-      ? t("message_owner_wake_failed", { coordinator: labels.coordinator })
-      : t(`message_${code}`, { target: targets.find(item => item.id === target)?.name ?? target }))),
-    h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
-      room.archived && h("p", null, t("roomArchiveReadOnly", { room: labels.room })),
-      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: maxMessageChars, value: draft.text, disabled: sending || room.archived,
-        "aria-describedby": room.archived ? undefined : messageLimitId,
-        onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-          const edit = currentEdit.current
-          currentEdit.current = undefined
-          setDraft(editDraft(draft, event.target.value, edit)); setCaret(event.target.selectionStart)
-        },
-        onSelect: (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
-          const { selectionStart, selectionEnd } = event.currentTarget
-          setCaret(selectionStart === selectionEnd ? selectionStart : undefined)
-        },
-        onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => { if (event.key === "Escape") setCaret(undefined) },
-      })),
-      !room.archived && h("small", { id: messageLimitId }, t("messageLimit", { limit: maxMessageChars.toLocaleString(language) })),
-      !room.archived && !!options.length && h("ul", { className: "bureau-mentions", "aria-label": t("messageMention") }, options.map(item => h("li", { key: item.id },
-        h("button", { type: "button", disabled: sending, onClick: () => insertMention(item.id, item.name) },
-          `@${item.name}`, [item.title, ...item.departments].filter(Boolean).map(value => ` · ${value}`).join(""))))),
-      h("button", { type: "submit", disabled: sending || room.archived || !draft.text.trim() }, t("messageSend")),
-      !room.archived && sendError && h("p", { role: "alert" }, t(sendError, { limit: maxMessageChars.toLocaleString(language) }))))
+function MessageTimeline({ messages, participants, peopleNames, labels, t, language }: {
+  messages: RoomMessage[]; participants: RoomDetails["participants"]; peopleNames: ReadonlyMap<string, string>; labels: Labels; t: Translate; language: string
+}) {
+  const time = new Intl.DateTimeFormat(language, { timeStyle: "short" })
+  const fullTime = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
+  const people = new Map(participants.map(person => [person.id, person]))
+  const groups = groupRoomMessages(messages, language, new Date())
+  return h("ol", { className: "bureau-room-message-list" }, groups.flatMap(group => [
+    h("li", { key: group.key, className: "bureau-room-day" }, group.day === "date" ? group.date : t(`messageDay_${group.day}`)),
+    ...group.messages.map(message => {
+      const { senderKind, senderEmployeeId, senderName, senderTitle, senderDeleted, createdAt, kind } = message
+      const coordinator = senderKind === "coordinator"
+      const person = senderEmployeeId && !senderDeleted ? people.get(senderEmployeeId) : undefined
+      const name = senderName ?? (coordinator ? labels.coordinator : senderKind === "employee" ? labels.employee : t(`message_${senderKind}`))
+      const clock = h("time", { dateTime: new Date(createdAt).toISOString(), title: fullTime.format(createdAt) }, time.format(createdAt))
+      const text = splitRoomMentions(message, peopleNames).map(({ text, mention }, index) =>
+        mention ? h("mark", { key: index, className: "bureau-room-mention" }, text) : text)
+      if (kind === "system") return h("li", { key: message.id, className: "bureau-room-system-message" }, text, " ", clock)
+      return h("li", { key: message.id, className: `bureau-room-message bureau-room-message-${kind}` },
+        h("span", { className: `bureau-room-avatar${coordinator ? " bureau-room-avatar-coordinator" : ""}${senderDeleted ? " bureau-room-avatar-deleted" : ""}`,
+          "aria-hidden": true, style: person?.color ? { "--bureau-room-member-color": person.color } as React.CSSProperties : undefined },
+        coordinator ? h(SessionRoleIcon, { kind: "coordinator", label: labels.coordinator, decorative: true }) : Array.from(name)[0]),
+        h("div", { className: "bureau-room-message-main" },
+          h("div", { className: "bureau-room-message-meta" }, h("strong", null, name),
+            senderDeleted ? h("span", null, t("messageDeletedAuthor")) : (senderTitle || person?.title) && h("span", null, senderTitle || person?.title),
+            kind === "report" && h("span", { className: "bureau-room-message-badge" }, labels.report),
+            kind === "error" && h("span", { className: "bureau-room-message-badge" }, t("message_error")), clock),
+          h("p", { className: "bureau-room-message-text" }, text)))
+    }),
+  ]))
 }

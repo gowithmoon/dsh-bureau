@@ -1,6 +1,6 @@
 import { StorageError, type VersionedState } from "./storage.js"
 
-const tables = ["employees", "departments", "rooms", "room_sessions", "read_cursors", "progress", "former_member_sessions", "state"] as const
+const tables = ["employees", "departments", "rooms", "room_sessions", "read_cursors", "progress", "former_member_sessions", "former_room_participation", "state"] as const
 type TableName = typeof tables[number]
 interface RawTable {
   entries(): Iterable<[string, unknown]>
@@ -20,7 +20,8 @@ function checkEnvelope(raw: unknown) {
 const valueSchema = { parse: checkEnvelope }
 const spec = { name: "bureau", version: 1, layout: "per-record", tables: {
   employees: { valueSchema }, departments: { valueSchema }, rooms: { valueSchema }, "room_sessions": { valueSchema },
-  "read_cursors": { valueSchema }, progress: { valueSchema }, former_member_sessions: { valueSchema }, state: { valueSchema },
+  "read_cursors": { valueSchema }, progress: { valueSchema }, former_member_sessions: { valueSchema },
+  former_room_participation: { valueSchema }, state: { valueSchema },
 } } as const
 export interface BureauStorageDomain { open(declaration: typeof spec): Promise<Domain> }
 

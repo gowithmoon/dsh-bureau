@@ -16,6 +16,8 @@ import { openBureauStorage, type BureauStorageDomain } from "./bureau-storage.js
 import { createDirectory } from "./directory.js"
 import { directoryHandler } from "./directory-http.js"
 import { directoryPath } from "../shared/directory.js"
+import { employeeTaskSessionsPath } from "../shared/employee-task-sessions.js"
+import { employeeTaskSessionsHandler } from "./employee-task-sessions-http.js"
 import { statusPath } from "../shared/status.js"
 import { memberHistory } from "./member-history.js"
 import { decodeEmployee } from "./directory-validation.js"
@@ -184,5 +186,8 @@ export function apply(ctx: HostContext): void {
     web.effect(() => web.webServer.register({
       kind: "exact", path: `/api/${directoryPath}`, auth: "required", handler: directoryHandler(bureau.directory),
     }), "bureau: directory route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: `/${employeeTaskSessionsPath}`, auth: "required", handler: employeeTaskSessionsHandler(bureau.employeeTaskSessions),
+    }), "bureau: employee task sessions route")
   })
 }
