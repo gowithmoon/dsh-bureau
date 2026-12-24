@@ -4,6 +4,7 @@ import { summarizeProgress } from "../shared/room-rules.js"
 import type { ProgressCard, ProgressStatus, RoomDetails } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import { SessionRoleIcon } from "./session-roles.js"
+import { useRoomEscapeLayer } from "./room-escape-context.js"
 
 const h = React.createElement
 const marks: Record<ProgressStatus, string> = {
@@ -62,18 +63,11 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
     restoreArchiveFocus.current = true
     confirm(value)
   }, [])
-  React.useEffect(() => {
-    if (!confirming || room.archived) return
-    function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !confirmation.current?.getClientRects().length) return
-      // This stays the topmost layer even if the user tabs or clicks out of it.
-      event.preventDefault()
-      event.stopPropagation()
-      if (!archivePending) setConfirmation(false)
-    }
-    window.addEventListener("keydown", escape, true)
-    return () => window.removeEventListener("keydown", escape, true)
-  }, [confirming, room.archived, archivePending, setConfirmation])
+  useRoomEscapeLayer("archive", () => {
+    if (!confirming || room.archived || !confirmation.current?.getClientRects().length) return false
+    if (!archivePending) setConfirmation(false)
+    return true
+  })
   function close() {
     confirm(false)
     dismiss()

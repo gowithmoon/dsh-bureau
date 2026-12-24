@@ -29,6 +29,14 @@ const mentionWord = "\\p{L}\\p{M}\\p{N}_"
 const beforeMention = new RegExp(`[${mentionWord}@]$`, "u")
 const afterMention = new RegExp(`^[${mentionWord}]`, "u")
 
+export function roomMentionQuery(text: string, caret: number) {
+  const prefix = text.slice(0, caret)
+  const start = prefix.lastIndexOf("@")
+  if (start < 0 || beforeMention.test(prefix.slice(0, start))) return undefined
+  const query = prefix.slice(start + 1)
+  if (!/[\r\n]/u.test(query)) return { start, query }
+}
+
 export function hasRoomMentionBoundaries(text: string, start: number, end: number) {
   return !beforeMention.test(text.slice(0, start)) && !afterMention.test(text.slice(end))
 }

@@ -4,7 +4,8 @@ import type { DirectorySnapshot } from "../shared/directory.js"
 import { maxMessageChars, roomsPath, type RoomDetails } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import type { RoomThreadMemory } from "./room-activity.js"
-import { previewRoomWake } from "./room-message-view.js"
+import { previewRoomWake, roomMentionQuery } from "./room-message-view.js"
+import { useRoomEscapeLayer } from "./room-escape-context.js"
 import { editRoomDraft, sendRoomDraft, type Draft, type DraftEdit, type SendError } from "./room-send.js"
 
 const h = React.createElement
@@ -60,12 +61,16 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
   const disabledNames = wake?.disabled.map(id => t("messageWakeDisabled", { name: peopleNames.get(id) ?? id }))
   const wakeText = wake ? t("messageWakePreview", { targets: wakeNames?.length ? new Intl.ListFormat(language).format(wakeNames) : t("messageWakeNone") })
     : t("messageWakeUnavailable")
-  // Start a query only at a token boundary and allow multi-word names.
-  const query = caret === undefined ? undefined : /(?:^|\s)@([^@\r\n]*)$/u.exec(draft.text.slice(0, caret))?.[1]
-  const mentionStart = caret !== undefined && query !== undefined ? caret - query.length - 1 : undefined
+  const { query, start: mentionStart } = caret === undefined ? {} : roomMentionQuery(draft.text, caret) ?? {}
   const options = !sending && query !== undefined && mentionStart !== undefined && !draft.mentions.some(item => item.start <= mentionStart && mentionStart < item.end)
     ? people.filter(item => item.name.toLocaleLowerCase(language).includes(query.toLocaleLowerCase(language))) : []
   const active = highlight >= 0 && options.length ? highlight % options.length : -1
+  useRoomEscapeLayer("mention", () => {
+    if (!options.length || !input.current?.getClientRects().length) return false
+    closeOptions()
+    input.current.focus()
+    return true
+  })
   const optionId = (index: number) => `${listId}-${index}`
   React.useLayoutEffect(() => {
     if (active >= 0) document.getElementById(optionId(active))?.scrollIntoView({ block: "nearest" })
@@ -111,8 +116,6 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
       event.preventDefault()
       const person = options[active]!
       insertMention(person.id, person.name)
-    } else if (event.key === "Escape") {
-      event.preventDefault(); event.stopPropagation(); closeOptions()
     } else if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) closeOptions()
   }
 

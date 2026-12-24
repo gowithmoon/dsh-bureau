@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { RoomMessage } from "../src/shared/rooms.js"
-import { groupRoomMessages, previewRoomWake, splitRoomMentions } from "../src/client/room-message-view.js"
+import { groupRoomMessages, previewRoomWake, roomMentionQuery, splitRoomMentions } from "../src/client/room-message-view.js"
 
 const message = (id: string, createdAt: number): RoomMessage => ({
   id, seq: Number(id), createdAt, senderKind: "user", kind: "text", content: id, mentions: [],
@@ -32,6 +32,15 @@ describe("room message timeline", () => {
     expect(splitRoomMentions({ content: "@Ann, @Ann", mentions: ["ann"] }, people)).toEqual([
       { text: "@Ann, @Ann", mention: false },
     ])
+  })
+
+  it("starts the @ chooser after punctuation or whitespace, not in an address, and preserves multi-word queries", () => {
+    expect(roomMentionQuery("请看，@", 4)).toEqual({ start: 3, query: "" })
+    expect(roomMentionQuery("see: @", 6)).toEqual({ start: 5, query: "" })
+    expect(roomMentionQuery("see:@Ann Mar and more", 12)).toEqual({ start: 4, query: "Ann Mar" })
+    expect(roomMentionQuery("mail@", 5)).toBeUndefined()
+    expect(roomMentionQuery("@@", 2)).toBeUndefined()
+    expect(roomMentionQuery("@Ann\nnext", 9)).toBeUndefined()
   })
 
   it("previews the same targets as room delivery, separating disabled members and avoiding guesses when the directory failed", () => {
