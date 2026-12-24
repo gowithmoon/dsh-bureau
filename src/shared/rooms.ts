@@ -14,17 +14,27 @@ export interface Room {
   lastMessageAt?: number
 }
 
+export interface RoomListItem extends Room {
+  progressSummary: {
+    current: Pick<ProgressCard["steps"][number], "title" | "status">
+    counts: Record<ProgressStatus, number>
+    total: number
+    updatedAt: number
+  } | null
+}
+
 export interface RoomDetails {
   room: Room
-  participants: { id: string; name: string; title: string; departments: string[] }[]
+  participants: { id: string; name: string; title: string; departments: string[]; color?: string }[]
   progress: ProgressCard | null
   wakeWarnings?: { target: string; code: WakeWarning }[]
 }
 export type WakeWarning = "wake_failed" | "session_unavailable"
 export const progressStatuses = ["pending", "running", "done", "blocked", "failed"] as const
+export type ProgressStatus = typeof progressStatuses[number]
 export interface ProgressCard {
   roomId: string; updatedAt: number
-  steps: { title: string; status: typeof progressStatuses[number]; detail?: string }[]
+  steps: { title: string; status: ProgressStatus; detail?: string }[]
 }
 export interface SessionProgress {
   kind: "coordinator" | "task" | "direct" | "unrelated"

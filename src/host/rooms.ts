@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { maxMessageChars, progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
+import { maxMessageChars, progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomListItem, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
 import type { Workspace } from "../shared/coordinator.js"
 import type { EmployeeTaskSession } from "../shared/employee-task-sessions.js"
 import type { BureauStorage } from "./bureau-storage.js"
@@ -170,14 +170,24 @@ export function createRooms(deps: Dependencies) {
   }
   const readProgress = (roomId: string) => progress.get(roomId) ?? null
   const progressSummary = ({ id, title }: Room): SessionProgress["rooms"][number] => ({ id, title, progress: readProgress(id) })
-  function details(room: Room): RoomDetails {
+  function listItem(room: Room): RoomListItem {
+    const card = readProgress(room.id)
+    const summary = card && summarizeProgress(card.steps)
+    const current = summary?.current
+    return { ...room, lastMessageAt: deps.messages.latestAt(room.id), progressSummary: card && summary && current ? {
+      current: { title: current.title, status: current.status }, counts: summary.counts, total: summary.total, updatedAt: card.updatedAt,
+    } : null }
+  }
+  function details(room: Room, includeParticipantColor = false): RoomDetails {
     const people = new Map(employees.entries())
-    const names = new Map(departments.entries().map(([id, item]) => [id, item.name]))
+    const groups = new Map(departments.entries())
     const wakeWarnings = deps.messages.wakes.warnings(room.id)
     return { room, progress: readProgress(room.id), ...(wakeWarnings.length && { wakeWarnings }), participants: room.participantIds.flatMap(id => {
       const employee = people.get(id)
-      return employee ? [{ id, name: employee.name, title: employee.title,
-        departments: employee.departmentIds.flatMap(key => names.has(key) ? [names.get(key)!] : []) }] : []
+      if (!employee) return []
+      const membership = employee.departmentIds.map(key => groups.get(key)).filter(item => item !== undefined)
+      const color = includeParticipantColor ? membership.find(item => item.color)?.color : undefined
+      return [{ id, name: employee.name, title: employee.title, departments: membership.map(item => item.name), ...(color && { color }) }]
     }) }
   }
   async function ownedRoom(sessionId: unknown, roomId: unknown) {
@@ -470,9 +480,9 @@ export function createRooms(deps: Dependencies) {
     }),
     list: (options: { includeArchived?: boolean; archivedOnly?: boolean } = {}) => run(async () => records()
       .filter(room => options.archivedOnly ? room.archived : options.includeArchived || !room.archived)
-      .map(room => ({ ...room, lastMessageAt: deps.messages.latestAt(room.id) }))
+      .map(listItem)
       .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt) || a.id.localeCompare(b.id))),
-    details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId))),
+    details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId), true)),
     sessionProgress: (sessionId: string): Promise<SessionProgress> => membership(async () => {
       if (await deps.isCoordinator(sessionId)) {
         const own = records().filter(room => room.ownerSessionId === sessionId && !room.archived).map(room => {
