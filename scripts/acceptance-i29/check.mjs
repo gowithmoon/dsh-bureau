@@ -27,7 +27,10 @@ const stateFile = `${process.env.ACCEPTANCE_ROOT}/scenario.json`
 const unread = async (id, roomId) => (await call(id, "bureau_read_room", { roomId })).messages.map(m => m.content)
 const receipts = id => ft("receipts", { id })
 const idle = id => eventually(async () => (await ft("status", { id })) === "idle", "Task did not go idle")
-if (process.env.PHASE === "pending") {
+if (process.env.PHASE === "boundaries") {
+  const { verifyBoundaries } = await import("./member-boundaries.mjs")
+  await verifyBoundaries({ api, ft, call, eventually, idle })
+} else if (process.env.PHASE === "pending") {
   const { path, directPath, directId } = await ft("prepare")
   const { sessionId: owner } = await api("coordinator", { action: "create", cwd: directPath }, 201)
   const { departments } = await api("directory")

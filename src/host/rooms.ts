@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
+import { maxMessageChars, progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
 import type { Workspace } from "../shared/coordinator.js"
 import type { BureauStorage } from "./bureau-storage.js"
 import type { createDirectory } from "./directory.js"
@@ -13,10 +13,12 @@ const messages = {
   unknown_caller: "This operation requires a Bureau coordinator conversation.",
   invalid_workspace: "Choose a workspace registered in DSH.",
   invalid_input: "Check the room operation parameters.",
+  message_too_long: `Room messages cannot exceed ${maxMessageChars} characters.`,
   unknown_room: "This room does not exist.",
   unknown_employee: "An employee does not exist.",
   disabled_employee: "A disabled employee cannot join a room.",
   forbidden: "This room belongs to another coordinator conversation.",
+  not_participant: "This task session is not a participant in the requested room.",
   room_archived: "Archived rooms cannot be changed.",
 } as const
 export class RoomError extends Error {
@@ -189,23 +191,27 @@ export function createRooms(deps: Dependencies) {
     }
     const binding = taskRecords().find(row => row.sessionId === sessionId)
     if (!binding) throw new RoomError("unknown_caller")
-    if (binding.roomId !== roomId) throw new RoomError("forbidden")
+    if (binding.roomId !== roomId) throw new RoomError("not_participant")
     const room = find(roomId)
     const employee = employees.get(binding.employeeId)
     if (employee?.id !== binding.employeeId || !room.participantIds.includes(employee.id) || await deps.isDirect?.(sessionId))
-      throw new RoomError("forbidden")
+      throw new RoomError("not_participant")
     if (employee.disabled) throw new RoomError("disabled_employee")
     return { room, sessionId, cursorSessionId: bindingKey(binding),
       author: { senderKind: "employee", senderEmployeeId: employee.id, senderName: employee.name } as const }
   }
   function withAuthors(page: MessagePage): MessagePage {
-    return { ...page, messages: page.messages.map(item => item.senderEmployeeId
-      ? { ...item, senderDeleted: !employees.get(item.senderEmployeeId) } : item) }
+    return { ...page, messages: page.messages.map(item => {
+      if (!item.senderEmployeeId) return item
+      const employee = employees.get(item.senderEmployeeId)
+      return employee ? { ...item, senderTitle: employee.title, senderDeleted: false } : { ...item, senderDeleted: true }
+    }) }
   }
   function post(room: Room, input: MessageInput, author: Pick<RoomMessage, "senderKind" | "senderEmployeeId" | "senderName">) {
     assertEditable(room)
     const { content, kind = "text" } = input
-    if (typeof content !== "string" || !content.trim() || content.length > 32_000 ||
+    if (typeof content === "string" && content.length > maxMessageChars) throw new RoomError("message_too_long")
+    if (typeof content !== "string" || !content.trim() ||
       (kind !== "text" && !(kind === "report" && author.senderKind === "employee"))) throw new RoomError("invalid_input")
     const mentions = ids(input.mentions, true)
     if (mentions.some(id => id !== "coordinator" && !room.participantIds.includes(id))) throw new RoomError("invalid_input")
@@ -411,9 +417,9 @@ export function createRooms(deps: Dependencies) {
       const automatic = input.afterSeq === undefined
       const afterSeq = automatic ? cursors.get(key)?.lastReadSeq ?? 0 : integer(input.afterSeq, 0, 0, Number.MAX_SAFE_INTEGER)
       const page = deps.messages.page(room.id, "after", afterSeq, integer(input.limit, 50, 1, 100))
-      const nextAfterSeq = page.messages.at(-1)?.seq ?? afterSeq
+      const { nextAfterSeq } = page
       if (automatic && nextAfterSeq > afterSeq) await cursors.put(key, { roomId: room.id, sessionId: cursorSessionId, lastReadSeq: nextAfterSeq })
-      return { ...details(room), ...withAuthors(page), nextAfterSeq }
+      return { ...details(room), ...withAuthors(page) }
     }),
     requireCoordinator,
     workspaces: deps.workspaces,

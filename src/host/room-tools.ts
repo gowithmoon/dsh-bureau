@@ -22,9 +22,15 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
           if (exec?.agent !== agent) throw new RoomError("unknown_caller")
           return JSON.stringify(await run(object(raw), exec.agent.id))
         } catch (error) {
-          if (error instanceof RoomError || error instanceof DirectoryError || error instanceof StorageError) {
-            return JSON.stringify({ code: error.code, message: error instanceof DirectoryError
-              ? `Bureau rejected the employee directory request (${error.code}). Check names, ids and capabilities.` : error.message })
+          if (error instanceof DirectoryError) {
+            const { code, field, value } = error
+            return JSON.stringify({ code, field, value, message: field === undefined
+              ? "Check the tool arguments against the schema."
+              : `Correct the ${field} field (${code}).` })
+          }
+          if (error instanceof RoomError || error instanceof StorageError) {
+            const code = error instanceof RoomError && error.code === "message_too_long" ? "invalid_input" : error.code
+            return JSON.stringify({ code, message: error.message })
           }
           console.error("Bureau tool operation failed", error)
           return JSON.stringify({ code: "operation_failed", message: "Bureau could not complete the operation." })
@@ -52,23 +58,17 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
       }, ["title", "status"]) } }, ["roomId", "steps"]),
       async (args, id) => (await bureau.rooms()).setProgress(id, args.roomId, args.steps))
     register("bureau_toolset", "List registered workspaces, departments, skills and configured MCP servers for Bureau.", shape({}), async (_args, id) => {
-      const snapshot = await (await directory(id)).read()
-      return { workspaces: await (await bureau.rooms()).workspaces(),
-        departments: snapshot.departments.map(({ id, name, duty }) => ({ id, name, duty })),
-        skills: snapshot.capabilities.skills.map(name => ({ name })),
-        mcpServers: snapshot.capabilities.mcp.map(name => ({ name })), warnings: snapshot.capabilities.warnings }
+      const toolset = await (await directory(id)).readToolset()
+      const rooms = await bureau.rooms()
+      try { return { ...toolset, workspaces: await rooms.workspaces() } } catch {
+        return { ...toolset, workspaces: [], warnings: [...toolset.warnings, "workspaces"] }
+      }
     })
     register("bureau_list_employees", "Find existing Bureau employees by optional department. Disabled employees are excluded by default.",
       shape({ departmentId: string, includeDisabled: boolean }), async (args, id) => {
-        const { departmentId, includeDisabled } = args
-        if ((departmentId !== undefined && typeof departmentId !== "string") ||
-          (includeDisabled !== undefined && typeof includeDisabled !== "boolean")) throw new DirectoryError("invalid_input")
-        const snapshot = await (await directory(id)).read()
-        if (departmentId !== undefined && !snapshot.departments.some(item => item.id === departmentId)) throw new DirectoryError("unknown_department")
-        return { employees: snapshot.employees.filter(item => (includeDisabled || !item.disabled) &&
-          (departmentId === undefined || item.departmentIds.includes(departmentId)))
-          .map(({ id, name, title, departmentIds, skills, mcp, disabled }) => ({ id, name, title, departmentIds, skills, mcp, disabled })),
-          departments: snapshot.departments.map(({ id, name }) => ({ id, name })) }
+        const { employees, departments } = await (await directory(id)).listEmployees(args)
+        return { employees: employees.map(({ id, name, title, departmentIds, skills, mcp, disabled }) => ({ id, name, title, departmentIds, skills, mcp, disabled })),
+          departments: departments.map(({ id, name }) => ({ id, name })) }
       })
     register("bureau_set_employees", "Recruit or update Bureau employees. Omit id and provide name to recruit; provide id to update only supplied fields.",
       shape({ employees: { type: "array", minItems: 1, maxItems: 100, items: shape({

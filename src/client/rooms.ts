@@ -2,7 +2,8 @@ import * as React from "react"
 import type { Labels, CoordinatorSnapshot } from "../shared/coordinator.js"
 import { roomEventsPath, roomsPath, type Room, type RoomDetails } from "../shared/rooms.js"
 import { RoomMessages, RoomProgress, roomActivityStyles } from "./room-activity.js"
-import { coordinatorRequest, type Translate } from "./coordinator.js"
+import type { Translate } from "./coordinator.js"
+import { openRoomOwner, type RoomOwnerOpenError } from "./coordinator-request.js"
 
 const h = React.createElement
 type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
@@ -104,8 +105,9 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const archiveCancel = React.useRef<HTMLButtonElement>(null)
   const focusArchiveControl = React.useRef(false)
   const [title, setTitle] = React.useState("")
-  const [failure, setFailure] = React.useState<"load" | "open" | "save">()
-  const [busy, setBusy] = React.useState(false)
+  const [failure, setFailure] = React.useState<"load" | "save" | { message: RoomOwnerOpenError; retry: () => void }>()
+  const [operation, setOperation] = React.useState<"open" | "save">()
+  const busy = operation !== undefined
   const [revision, reload] = React.useReducer((x: number) => x + 1, 0)
   const pending = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => pending.current?.abort(), [])
@@ -114,7 +116,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     setFailure(current => current === "load" ? undefined : current)
     void request<RoomDetails>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { id })
       .then(value => { if (!controller.signal.aborted) setDetail(value) })
-      .catch(() => { if (!controller.signal.aborted) setFailure("load") })
+      .catch(() => { if (!controller.signal.aborted) setFailure(current => current ?? "load") })
     return () => controller.abort()
   }, [id, revision, activity])
   React.useLayoutEffect(() => {
@@ -123,16 +125,21 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     const control = confirmingArchive && !detail?.room.archived ? archiveCancel : archiveAction
     control.current?.focus()
   }, [confirmingArchive, busy, detail?.room.archived])
-  async function run(kind: "open" | "save", task: (signal: AbortSignal) => Promise<void>) {
+  async function run(kind: "open" | "save", task: (signal: AbortSignal) => Promise<RoomOwnerOpenError | void>) {
     if (pending.current) return
     const controller = new AbortController()
-    pending.current = controller; setBusy(true); setFailure(undefined)
-    try { await task(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])) }
-    catch { if (!controller.signal.aborted) setFailure(kind) }
-    finally { pending.current = null; if (!controller.signal.aborted) setBusy(false) }
+    pending.current = controller; setOperation(kind)
+    if (kind === "save") setFailure(undefined)
+    try {
+      const message = await task(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
+      if (!controller.signal.aborted) setFailure(message ? { message, retry: () => void run("open", task) } : undefined)
+    }
+    catch { if (!controller.signal.aborted) setFailure("save") }
+    finally { pending.current = null; if (!controller.signal.aborted) setOperation(undefined) }
   }
-  const error = failure && h("p", { role: "alert" }, t(failure === "open" ? "openFailed" : "failed"),
-    failure === "load" && h("button", { type: "button", onClick: reload }, t("retry")))
+  const ownerFailure = typeof failure === "object" ? failure : undefined
+  const error = typeof failure === "string" && h("p", { role: "alert" }, t("failed"),
+    failure === "load" && h("button", { type: "button", onClick: reload, disabled: busy }, t("retry")))
   if (!detail) return error || h("p", { role: "status" }, t("roomsLoading"))
   const { room, participants } = detail
   const owner = snapshot.conversations.find(item => item.sessionId === room.ownerSessionId)
@@ -164,10 +171,12 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
       : h("button", { type: "button", disabled: busy || room.archived || confirmingArchive, onClick: () => { setTitle(room.title); edit(true) } }, t("roomRename")),
     h("dl", null, h("dt", null, t("roomWorkspace")), h("dd", null, room.workspacePath),
       h("dt", null, t("roomOwner", { coordinator: labels.coordinator })), h("dd", null,
-        h("button", { type: "button", disabled: busy, title: room.ownerSessionId, onClick: () => void run("open", async signal => {
-          await coordinatorRequest(signal, { action: "open", sessionId: room.ownerSessionId })
-          if (!signal.aborted) await open(room.ownerSessionId, signal)
-        }) }, owner?.title || t("roomOpenOwner")))),
+        h("button", { type: "button", disabled: busy, title: room.ownerSessionId,
+          onClick: () => void run("open", openRoomOwner(room.ownerSessionId, open)) }, owner?.title || t("roomOpenOwner")),
+        operation === "open" && h("p", { role: "status" }, t("roomOwnerOpening")),
+        ownerFailure && h("div", null,
+          operation !== "open" && h("span", { role: "alert" }, t(ownerFailure.message), " "),
+          h("button", { type: "button", "aria-disabled": busy, onClick: ownerFailure.retry }, t("retry"))))),
     h("h4", null, t("roomParticipants")), participants.length
       ? h("ul", null, participants.map(item => h("li", { key: item.id }, [item.name, item.title, ...item.departments].filter(Boolean).join(" · "))))
       : h("p", null, t("roomNoParticipants")),

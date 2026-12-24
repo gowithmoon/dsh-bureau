@@ -72,7 +72,7 @@ export function attachMemberAccess(agent: MemberAgent, access: MemberAccess) {
       const skills = employee.skills.filter(skill => recommendations.includes(skill))
       return [await access.description?.(employee) ?? `You are ${employee.name}${employee.title ? ` (${employee.title})` : ""}, a Bureau member.`, employee.persona,
         `Recommended skills (guidance only; the global DSH skill catalog remains available): ${skills.length ? skills.join(", ") : "none"}.`,
-        "Use a text message rather than a question card."].filter(Boolean).join("\n")
+        "Do not use question cards."].filter(Boolean).join("\n")
     }
     undo.push(ctx.systemPrompt.section({ name: "bureau_member", order: 500, interpolate: false, text: () => "This is a Bureau member session. Use a text message rather than a question card." }))
     undo.push(ctx.on("system-prompt/assemble", async (_input, _context, next) => {

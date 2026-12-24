@@ -132,7 +132,7 @@ export function openRoomMessages(path: string) {
           ...row, senderName: senderName ?? undefined, senderEmployeeId: senderEmployeeId ?? undefined, mentions: JSON.parse(mentions) as string[],
         }))
         if (direction === "before") messages.reverse()
-        return { messages, hasMore: rows.length > limit }
+        return { messages, nextAfterSeq: messages.at(-1)?.seq ?? (direction === "after" ? seq : 0), hasMore: rows.length > limit }
       },
       close: () => db.close(),
     }

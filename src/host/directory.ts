@@ -5,9 +5,10 @@ import { builtinDepartments } from "./directory-seeds.js"
 import { bool, decodeDepartment, decodeEmployee, departmentInput, employeeInput, fail, list, object, text } from "./directory-validation.js"
 import { createVersionedStore, serialQueue, StorageError } from "./storage.js"
 
+interface SkillSummary { name: string; description: string }
 interface Dependencies {
   storage: BureauStorage
-  skills: { list(): Promise<readonly string[]> }
+  skills: { list(): Promise<readonly SkillSummary[]> }
   mcp: { list(): Promise<readonly string[]> }
   // #33/#28 install cleanup for participants, bindings and active turns. Never delete a DSH session here.
   onEmployeeDelete?(id: string): Promise<void>
@@ -32,15 +33,19 @@ export function createDirectory(deps: Dependencies) {
     return [key, record]
   }))
   const readRecords = () => ({ employees: records(people.entries()), departments: records(groups.entries()) })
-  async function catalog(): Promise<CapabilityDirectory> {
-    const load = async (source: Dependencies["skills"]) => {
-      try { return [...new Set(await source.list())] } catch { return undefined }
+  async function catalog() {
+    const load = async <T>(source: { list(): Promise<readonly T[]> }) => {
+      try { return await source.list() } catch { return undefined }
     }
     const [skills, mcp] = await Promise.all([load(deps.skills), load(deps.mcp)])
     const warnings: CapabilityDirectory["warnings"] = []
     if (!skills) warnings.push("skills")
     if (!mcp) warnings.push("mcp")
-    return { skills: skills ?? [], mcp: mcp ?? [], warnings }
+    const skillSummaries = new Map<string, SkillSummary>()
+    for (const { name, description } of skills ?? []) {
+      if (!skillSummaries.has(name)) skillSummaries.set(name, { name, description })
+    }
+    return { skills: [...skillSummaries.keys()], skillSummaries: [...skillSummaries.values()], mcp: [...new Set(mcp)], warnings }
   }
   async function addMissing(lang: Language, current: Map<string, Department>) {
     for (const record of builtinDepartments(lang, Date.now())) if (!current.has(record.id)) await groups.put(record.id, record)
@@ -58,13 +63,17 @@ export function createDirectory(deps: Dependencies) {
     return { employees, departments: records(groups.entries()), seed }
   }
   function validateEmployee(record: Employee, previous: Employee | undefined, employees: Map<string, Employee>, departments: Map<string, Department>, cap: CapabilityDirectory) {
-    if (record.departmentIds.some(id => !departments.has(id))) fail("unknown_department")
-    if (record.skills.some(s => !cap.skills.includes(s) && !previous?.skills.includes(s))) fail("unknown_skill")
-    if (record.mcp.some(s => !cap.mcp.includes(s) && !previous?.mcp.includes(s))) fail("unknown_mcp")
+    const unknownDepartment = record.departmentIds.find(id => !departments.has(id))
+    if (unknownDepartment !== undefined) fail("unknown_department", "departmentIds", unknownDepartment)
+    const unknownSkill = record.skills.find(s => !cap.skills.includes(s) && !previous?.skills.includes(s))
+    if (unknownSkill !== undefined) fail("unknown_skill", "skills", unknownSkill)
+    const unknownMcp = record.mcp.find(s => !cap.mcp.includes(s) && !previous?.mcp.includes(s))
+    if (unknownMcp !== undefined) fail("unknown_mcp", "mcp", unknownMcp)
     if ([...employees.values()].some(e => e.id !== record.id && e.name.toLowerCase() === record.name.toLowerCase()))
-      fail("duplicate_employee_name")
+      fail("duplicate_employee_name", "name", record.name)
   }
-  function snapshot(capabilities: CapabilityDirectory): DirectorySnapshot {
+  function snapshot({ skills, mcp, warnings }: CapabilityDirectory): DirectorySnapshot {
+    const capabilities = { skills, mcp, warnings }
     const available = (skills: string[], mcp: string[]) => ({
       unavailableSkills: skills.filter(entry => !capabilities.skills.includes(entry)),
       unavailableMcp: mcp.filter(entry => !capabilities.mcp.includes(entry)),
@@ -79,13 +88,14 @@ export function createDirectory(deps: Dependencies) {
     async validateStorage() { readRecords(); await prefs.read() },
     withEmployeeRecords: run,
     setEmployees: (raw: unknown, lang: Language = "en") => run(async () => {
-      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) return fail()
+      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) return fail("invalid_input", "employees")
       const { employees, departments } = await open(lang)
       const cap = await catalog()
       const pending = new Map<string, Employee>()
       for (const value of raw) {
-        const { id, ...fields } = object(value)
-        const previous = id === undefined ? undefined : employees.get(text(id, 128)) ?? fail("unknown_employee")
+        const { id, ...fields } = object(value, "employees")
+        const employeeId = id === undefined ? undefined : text(id, 128, "id")
+        const previous = employeeId === undefined ? undefined : employees.get(employeeId) ?? fail("unknown_employee", "id", employeeId)
         const now = Date.now()
         const input = employeeInput({ title: "", persona: "", departmentIds: [], skills: [], mcp: [], disabled: false, ...previous, ...fields })
         const record = { ...input, id: previous?.id ?? randomUUID(), createdAt: previous?.createdAt ?? now, updatedAt: now }
@@ -97,6 +107,29 @@ export function createDirectory(deps: Dependencies) {
       return { changedEmployees: [...pending.values()].map(({ id, name }) => ({ id, name })) }
     }),
     read: (lang: Language = "en") => run(async () => { await open(lang); return snapshot(await catalog()) }),
+    listEmployees: ({ departmentId, includeDisabled }: { departmentId?: unknown; includeDisabled?: unknown }) => run(async () => {
+      if (departmentId !== undefined && (typeof departmentId !== "string" || !departmentId || departmentId.length > 128))
+        return fail("invalid_input", "departmentId")
+      if (includeDisabled !== undefined && typeof includeDisabled !== "boolean") return fail("invalid_input", "includeDisabled")
+      const { employees, departments } = await open("en")
+      if (departmentId !== undefined && !departments.has(departmentId)) return fail("unknown_department", "departmentId", departmentId)
+      return {
+        employees: [...employees.values()].filter(item => (includeDisabled || !item.disabled) &&
+          (departmentId === undefined || item.departmentIds.includes(departmentId))),
+        departments: [...departments.values()].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+      }
+    }),
+    readToolset: () => run(async () => {
+      const { departments } = await open("en")
+      const { skillSummaries, mcp, warnings } = await catalog()
+      return {
+        departments: [...departments.values()].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+          .map(({ id, name, duty }) => ({ id, name, duty })),
+        skills: skillSummaries,
+        mcpServers: mcp.map(name => ({ name })),
+        warnings,
+      }
+    }),
     execute: (raw: unknown) => run(async () => {
       const command = object(raw)
       const lang = command.lang === "zh" ? "zh" : "en"
@@ -176,7 +209,7 @@ export function createDirectory(deps: Dependencies) {
           const fields = list(command.fields)
           if (fields.some(f => f !== "persona" && f !== "skills" && f !== "mcp")) fail()
           const source = department(command.id)
-          const selected = ids.map(employee)
+        const selected = ids.map(employee)
           if (!fields.length) break
           checkCapabilities(fields.includes("skills") ? source.defaultSkills : [], fields.includes("mcp") ? source.defaultMcp : [])
           for (const e of selected) await people.put(e.id, { ...e, updatedAt: now,

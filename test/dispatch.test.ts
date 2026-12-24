@@ -5,11 +5,13 @@ import { join } from "node:path"
 import { createBureau } from "../src/host/bureau.js"
 import { memoryBureauStorage, type BureauStorage } from "../src/host/bureau-storage.js"
 import { coordinatorBindings, coordinatorLabels } from "../src/host/coordinator.js"
+import { installCoordinator } from "../src/host/coordinator-host.js"
 import { createDirectory } from "../src/host/directory.js"
-import { createMemberAttachment } from "../src/host/direct-host.js"
+import { createMemberAttachment, installDirect } from "../src/host/direct-host.js"
 import { createDirect } from "../src/host/direct.js"
 import { openRoomMessages } from "../src/host/room-messages.js"
 import { createRooms } from "../src/host/rooms.js"
+import { installRoomTools } from "../src/host/room-tools.js"
 import { installTaskHost } from "../src/host/task-host.js"
 
 type Host = Parameters<Parameters<typeof installTaskHost>[0]['inject']>[1] extends (host: infer H) => void ? H : never
@@ -66,6 +68,7 @@ async function fixture() {
   await bindings.update(() => [{ kind: "coordinator", sessionId: "owner", workspace: { path: "/one", name: "One" }, preset: "default", createdAt: 1 }])
   await coordinatorLabels(storage).update(() => ({ room: "项目区", report: "回执" }))
   const workspaces = [{ id: "one", path: "/one" }, { id: "two", path: "/two" }]
+  const listWorkspaces = vi.fn(async () => workspaces.map(({ id, path }) => ({ name: id, path })))
   const owner = nativeAgent("owner", "/one")
   const direct = nativeAgent("direct", "/one")
   const agents = new Map([["owner", owner], ["direct", direct]])
@@ -101,12 +104,12 @@ async function fixture() {
     workspaces: () => workspaces.map(item => ({ ...item, title: item.id })),
     create: (workspaceId, sessionId) => create({ workspaceId, sessionId }), resume: async () => {},
   })
-  const directory = createDirectory({ storage: state, skills: { list: async () => [] }, mcp: { list: async () => [] },
+  const directory = createDirectory({ storage: state, skills: { list: async () => [{ name: "review", description: "Review a change" }] }, mcp: { list: async () => ["tracker"] },
     async onEmployeeDelete(id) { deletionReached?.(); await directs.removeEmployee(id); await rooms.removeEmployee(id) } })
   const onChange = vi.fn<(roomId: string) => void>()
   const makeRooms = () => createRooms({ storage: state, directory, messages, onChange,
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
-    isDirect: async id => id === "direct", workspaces: async () => workspaces.map(({ id, path }) => ({ name: id, path })),
+    isDirect: async id => id === "direct", workspaces: listWorkspaces,
     wake: request => task.wake(request), onTaskRemoved: id => task.release(id),
   })
   let rooms = makeRooms()
@@ -118,7 +121,7 @@ async function fixture() {
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative,
+  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces,
     atDeletion(callback: () => void) { deletionReached = callback },
     failNextBindingWrite() { failBindingWrite = true },
     restart() {
@@ -178,7 +181,7 @@ it("creates one native task session per room and employee, including simultaneou
   expect(owner.agent.followup).not.toHaveBeenCalled()
   expect(direct.agent.followup).not.toHaveBeenCalled()
   await expect(rooms.readRoom(direct.agent.id, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
-  await expect(rooms.readRoom(task!.agent.id, other.id, {})).rejects.toMatchObject({ code: "forbidden" })
+  await expect(rooms.readRoom(task!.agent.id, other.id, {})).rejects.toMatchObject({ code: "not_participant" })
 })
 
 it("restores task tools with the same member restrictions and routes a report back to its owner", async () => {
@@ -228,11 +231,49 @@ it("restores task tools with the same member restrictions and routes a report ba
   expect(create).toHaveBeenCalledTimes(1)
 })
 
+it("guides the coordinator through delegation, progress, and direct replies on every turn", async () => {
+  const { bureau, owner } = await fixture()
+  type CoordinatorHost = Parameters<Parameters<typeof installCoordinator>[0]["inject"]>[1] extends (host: infer H) => void ? H : never
+  const host: CoordinatorHost = {
+    inject(_deps, apply) { apply(host) },
+    effect(acquire) { cleanup.push(acquire()) },
+    agents: { get: () => owner.agent, list: () => [] },
+    sessionController: { create: async () => { throw new Error("Unexpected session creation") }, resolveAgent: async () => owner.agent },
+    sessionQuery: { listSessions: async () => [], readTitle: async () => undefined },
+    workspaceRegistry: { list: () => [] },
+    webServer: { register: () => () => {} },
+    on(event, callback) { if (event === "agent/created") attach = callback },
+  }
+  let attach!: (event: { agent: typeof owner.agent }) => void | Promise<undefined>
+  installCoordinator(host, bureau)
+  await attach({ agent: owner.agent })
+
+  const first = await owner.prompt()
+  const tools = ["ask_user_question", "bureau_create_room", "bureau_list_employees", "bureau_progress", "bureau_read_room", "bureau_send_message", "bureau_set_employees", "bureau_toolset"]
+  expect([...new Set(first.match(/\b(?:bureau_\w+|ask_user_question)\b/g))].sort()).toEqual(tools)
+  expect(first).toMatch(/reply directly to the user/i)
+  expect(first).toMatch(/only when .*user.*decis/i)
+  expect(first).toMatch(/do not .*quality/i)
+  expect(first).toMatch(/no .*search.*memory.*schedul.*imag.*attach.*interrupt/i)
+  expect(first).toContain("秘书长")
+  expect(first).toContain("项目区")
+  expect(first).toContain("回执")
+
+  await coordinatorLabels(bureau.storage).update(() => ({ coordinator: "Convener", progress: "Status Board" }))
+  const next = await owner.prompt()
+  expect(next).toContain("Convener")
+  expect(next).toContain("Status Board")
+  expect(next).not.toContain("秘书长")
+  expect(next).not.toContain("项目区")
+  expect([...new Set(next.match(/\b(?:bureau_\w+|ask_user_question)\b/g))].sort()).toEqual(tools)
+})
+
 it("refreshes task identity, role labels, departments and room title on the same session’s next prompt", async () => {
   const { bureau, rooms, room, employeeId, agents, create } = await fixture()
   await rooms.postUserMessage(room.id, { content: "Start", mentions: [employeeId] })
   const task = agents.get(create.mock.calls[0]![0].sessionId)!
-  expect(await task.prompt()).toContain("Release")
+  const first = await task.prompt()
+  for (const term of ["Release", "项目区", "回执"]) expect(first).toContain(term)
   const directory = await bureau.directory()
   await directory.execute({ action: "department.update", id: "product", input: { name: "Planning" } })
   await directory.setEmployees([{ id: employeeId, name: "Lin II", title: "Lead", departmentIds: ["product"] }])
@@ -240,6 +281,63 @@ it("refreshes task identity, role labels, departments and room title on the same
   await coordinatorLabels(bureau.storage).update(() => ({ employee: "Teammate", room: "Hub", report: "Brief" }))
   const prompt = await task.prompt()
   for (const term of ["Lin II", "Lead", "Teammate", "Planning", "Hub", "Next Release", "Brief", "/one"]) expect(prompt).toContain(term)
+  expect(prompt).not.toContain("项目区")
+  expect(prompt).not.toContain("回执")
+  expect([...new Set(prompt.match(/\b(?:bureau_\w+|ask_user_question)\b/g))].sort()).toEqual(["bureau_read_room", "bureau_send_message"])
+})
+
+it("shows the task member persona and tells them how to report their assigned work", async () => {
+  const { bureau, rooms, room, employeeId, agents, create } = await fixture()
+  const directory = await bureau.directory()
+  await directory.setEmployees([{ id: employeeId, persona: "Verify reproducible steps." }])
+  await rooms.postUserMessage(room.id, { content: "Start", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!
+  const prompt = await task.prompt()
+  expect(prompt).toContain("Verify reproducible steps.")
+  expect([...new Set(prompt.match(/\b(?:bureau_\w+|ask_user_question)\b/g))].sort()).toEqual(["bureau_read_room", "bureau_send_message"])
+  expect(prompt).toMatch(/kind: report/)
+  expect(prompt).toMatch(/final (?:output|text).*not.*post/i)
+  expect(prompt).toMatch(/mention.*need/i)
+  expect(prompt).toMatch(/unclear.*ask.*assign/i)
+  expect(prompt).toMatch(/do not use (?:a |the )?question cards?/i)
+  expect(prompt).toMatch(/do not.*unassigned work/i)
+  expect(prompt).toMatch(/do not.*edit.*member records/i)
+})
+
+it("keeps a direct session text-only when modified labels and persona arrive next turn", async () => {
+  const { bureau, agents, directs, employeeId } = await fixture()
+  const directory = await bureau.directory()
+  // Open the direct binding through the domain, then let the host attach on native resume.
+  const { sessionId } = await directs.open(employeeId, "one")
+  const agent = agents.get(sessionId!)!
+  type DirectHost = Parameters<Parameters<typeof installDirect>[0]["inject"]>[1] extends (host: infer H) => void ? H : never
+  let attach!: (event: { agent: typeof agent.agent }) => void | Promise<undefined>
+  const host: DirectHost = {
+    inject(_deps, apply) { apply(host) },
+    effect(acquire) { cleanup.push(acquire()) },
+    get: () => undefined,
+    agents: { list: () => [] },
+    sessionController: { create: async () => { throw new Error("Unexpected session creation") }, resolveAgent: async () => ({ agent: agent.agent }) },
+    workspaceRegistry: { list: () => [] },
+    webServer: { register: () => () => {} },
+    on(event, callback) { if (event === "agent/created") attach = callback },
+  }
+  installDirect(host, bureau.storage, createMemberAttachment(host, bureau.storage))
+  await attach({ agent: agent.agent })
+  const first = await agent.prompt()
+  expect(first).toContain("单聊")
+  expect(first).toMatch(/final text.*directly.*user/i)
+  expect(first).toMatch(/not.*show.*messages/i)
+  expect(first).toMatch(/do not use (?:a |the )?question cards?/i)
+  expect(first).not.toMatch(/\b(?:bureau_\w+|ask_user_question)\b/)
+
+  await coordinatorLabels(bureau.storage).update(() => ({ direct: "Private Chat", employee: "Specialist", room: "Project Hub" }))
+  await directory.setEmployees([{ id: employeeId, persona: "Explain decisions plainly." }])
+  const next = await agent.prompt()
+  for (const term of ["Private Chat", "Specialist", "Project Hub", "Explain decisions plainly."]) expect(next).toContain(term)
+  expect(next).not.toContain("单聊")
+  expect(next).toMatch(/final text.*directly.*user/i)
+  expect(next).not.toMatch(/\b(?:bureau_\w+|ask_user_question)\b/)
 })
 
 it("returns a warning for a missing owner or failed followup without losing either message", async () => {
@@ -522,4 +620,105 @@ it("uses the native inbox receipt after a flush failure instead of sending the s
   await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(2))
   expect(owner.agent.followup).toHaveBeenCalledTimes(1)
   expect((await reopened.readRoom(owner.agent.id, room.id, {})).messages.map(m => m.content)).toEqual(["Persist me"])
+})
+
+
+it("lists skill names with their descriptions in the coordinator toolset", async () => {
+  const { bureau, owner } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  const result = await owner.tools.get("bureau_toolset")!.execute({}, { agent: owner.agent })
+  expect(JSON.parse(result).skills).toEqual([{ name: "review", description: "Review a change" }])
+})
+
+it("keeps other toolset catalogs available when the workspace source fails", async () => {
+  const { bureau, owner, listWorkspaces } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  listWorkspaces.mockRejectedValueOnce(new Error("internal workspace source failure"))
+  const result = await owner.tools.get("bureau_toolset")!.execute({}, { agent: owner.agent })
+  expect(JSON.parse(result)).toMatchObject({
+    workspaces: [], warnings: ["workspaces"],
+    departments: expect.arrayContaining([expect.objectContaining({ id: "product" })]),
+    skills: [{ name: "review", description: "Review a change" }], mcpServers: [{ name: "tracker" }],
+  })
+  expect(result).not.toContain("internal workspace source failure")
+})
+
+it("tells the coordinator which employee directory input to correct without exposing a stack", async () => {
+  const { bureau, owner } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  const run = async (name: string, args: unknown) => {
+    const result = await owner.tools.get(name)!.execute(args, { agent: owner.agent })
+    const error = JSON.parse(result)
+    expect(error).not.toHaveProperty("stack")
+    expect(error.field).toEqual(expect.any(String))
+    expect(error.message).toEqual(expect.stringContaining(error.field))
+    return error
+  }
+  for (const [input, code, field, value] of [
+    [{ name: "  " }, "invalid_name", "name", undefined],
+    [{ name: "LIN" }, "duplicate_employee_name", "name", "LIN"],
+    [{ id: "missing-employee" }, "unknown_employee", "id", "missing-employee"],
+    [{ name: "New", skills: ["wrong-skill"] }, "unknown_skill", "skills", "wrong-skill"],
+    [{ name: "New", mcp: ["wrong-server"] }, "unknown_mcp", "mcp", "wrong-server"],
+    [{ name: "New", departmentIds: ["wrong-department"] }, "unknown_department", "departmentIds", "wrong-department"],
+    [{ name: "New", disabled: "no" }, "invalid_input", "disabled", undefined],
+  ] as const) {
+    expect(await run("bureau_set_employees", { employees: [input] })).toMatchObject({ code, field, ...(value && { value }) })
+  }
+  expect(await run("bureau_list_employees", { departmentId: "wrong-department" })).toMatchObject({
+    code: "unknown_department", field: "departmentId", value: "wrong-department",
+  })
+})
+
+it("filters coordinator employee listings by department and hides disabled employees by default", async () => {
+  const { bureau, owner } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  const run = async (name: string, args: unknown) => JSON.parse(await owner.tools.get(name)!.execute(args, { agent: owner.agent }))
+  await run("bureau_set_employees", { employees: [
+    { name: "Product member", departmentIds: ["product"] },
+    { name: "Disabled product member", departmentIds: ["product"], disabled: true },
+    { name: "Unassigned member" },
+  ] })
+
+  const list = () => run("bureau_list_employees", { departmentId: "product" })
+  expect((await list()).employees.map(({ name }: { name: string }) => name)).toEqual(["Product member"])
+  const { employees } = await run("bureau_list_employees", { departmentId: "product", includeDisabled: true })
+  expect(employees.map(({ name }: { name: string }) => name).sort()).toEqual(["Disabled product member", "Product member"])
+})
+
+it("keeps the AI tool invalid_input code and explains how to shorten an oversized room message", async () => {
+  const { bureau, owner, room } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  const result = await owner.tools.get("bureau_send_message")!.execute({
+    roomId: room.id, content: "x".repeat(32_001),
+  }, { agent: owner.agent })
+  expect(JSON.parse(result)).toEqual({
+    code: "invalid_input", message: "Room messages cannot exceed 32000 characters.",
+  })
+})
+
+it("rejects cross-room reads and writes from task sessions and non-owning coordinators", async () => {
+  const { bureau, rooms, room, employeeId, owner, agents, create } = await fixture()
+  const otherOwner = nativeAgent("other-owner", "/two")
+  await coordinatorBindings(bureau.storage).update(current => [...current, {
+    kind: "coordinator", sessionId: otherOwner.agent.id, workspace: { path: "/two", name: "Two" }, preset: "default", createdAt: 2,
+  }])
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  cleanup.push(installRoomTools(otherOwner.agent, bureau))
+  const result = await otherOwner.tools.get("bureau_create_room")!.execute({
+    title: "Private", workspacePath: "/two", participantIds: [employeeId],
+  }, { agent: otherOwner.agent })
+  const { roomId } = JSON.parse(result)
+  expect(roomId).toEqual(expect.any(String))
+  await rooms.postUserMessage(room.id, { content: "Dispatch", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!
+
+  for (const [caller, code] of [[task, "not_participant"], [owner, "forbidden"]] as const) {
+    const read = await caller.tools.get("bureau_read_room")!.execute({ roomId }, { agent: caller.agent })
+    const send = await caller.tools.get("bureau_send_message")!.execute({ roomId, content: "Blocked" }, { agent: caller.agent })
+    expect(JSON.parse(read)).toMatchObject({ code })
+    expect(JSON.parse(send)).toMatchObject({ code })
+  }
+  const read = await otherOwner.tools.get("bureau_read_room")!.execute({ roomId }, { agent: otherOwner.agent })
+  expect(JSON.parse(read)).toMatchObject({ messages: [] })
 })

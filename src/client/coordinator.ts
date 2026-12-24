@@ -1,18 +1,12 @@
 import * as React from "react"
 import type en from "../../locale/en.json"
-import { coordinatorPath, labelKeys, labelLimit, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
+import { labelKeys, labelLimit, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
+import { coordinatorRequest } from "./coordinator-request.js"
+
+export { coordinatorRequest } from "./coordinator-request.js"
 
 const h = React.createElement
 export type Translate = (key: keyof typeof en.panel, vars?: Record<string, string | number>) => string
-export async function coordinatorRequest<T>(signal: AbortSignal, action?: object): Promise<T> {
-  const response = await fetch(new URL(coordinatorPath, document.baseURI), {
-    credentials: "same-origin", cache: "no-store", signal,
-    ...(action && { method: "POST", headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" }, body: JSON.stringify(action) }),
-  })
-  const value = await response.json()
-  if (!response.ok) throw new Error(typeof value?.code === "string" ? value.code : "operation_failed")
-  return value
-}
 
 function useRequest(t: Translate) {
   const active = React.useRef<AbortController | null>(null)
@@ -88,27 +82,38 @@ export function SettingsPanel({ current, defaults, setLabels, t }: {
   const [edits, setEdits] = React.useState<Partial<Labels>>({})
   const [saved, setSaved] = React.useState(false)
   const request = useRequest(t)
-  function save(labels: Partial<Labels>) {
+  function save(action: { action: "labels"; labels: Partial<Labels> } | { action: "label.reset"; key: keyof Labels }) {
     setSaved(false)
     void request.run(async signal => {
-      const value = await coordinatorRequest<{ labels: Partial<Labels> }>(signal, { action: "labels", labels })
-      if (!signal.aborted) { setLabels(value.labels); setEdits({}); setSaved(true) }
+      const value = await coordinatorRequest<{ labels: Partial<Labels> }>(signal, action)
+      if (signal.aborted) return
+      setLabels(value.labels)
+      setEdits(previous => {
+        if (action.action === "labels") return {}
+        const next = { ...previous }
+        delete next[action.key]
+        return next
+      })
+      setSaved(true)
     })
   }
   return h("form", { onSubmit: (event: React.FormEvent) => {
     event.preventDefault()
     const next = { ...current, ...edits }
     for (const key of labelKeys) if (next[key] === defaults[key]) delete next[key]
-    save(next)
+    save({ action: "labels", labels: next })
   } },
   h("h2", null, t("labelTitle")), h("p", null, t("labelHelp")),
-  h("div", { className: "bureau-labels" }, labelKeys.map(key => h("label", { key }, t(fields[key]),
-    h("input", { required: true, maxLength: labelLimit, disabled: request.busy, value: edits[key] ?? current[key] ?? defaults[key],
-      onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
-        const value = event.target.value; setSaved(false); setEdits(previous => ({ ...previous, [key]: value }))
-      } })))),
+  h("div", { className: "bureau-labels" }, labelKeys.map(key => h("div", { key },
+    h("label", null, t(fields[key]),
+      h("input", { required: true, maxLength: labelLimit, disabled: request.busy, value: edits[key] ?? current[key] ?? defaults[key],
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+          const value = event.target.value; setSaved(false); setEdits(previous => ({ ...previous, [key]: value }))
+        } })),
+    h("button", { type: "button", disabled: request.busy, onClick: () => save({ action: "label.reset", key }) },
+      t("resetLabel", { label: t(fields[key]) }))))),
   h("button", { type: "submit", disabled: request.busy }, t("save")),
-  h("button", { type: "button", disabled: request.busy, onClick: () => save({}) }, t("reset")),
+  h("button", { type: "button", disabled: request.busy, onClick: () => save({ action: "labels", labels: {} }) }, t("reset")),
   request.error && h("p", { role: "alert" }, request.error),
   saved && h("p", { role: "status" }, t("saved")))
 }
