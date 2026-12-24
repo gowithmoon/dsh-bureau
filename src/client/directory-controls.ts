@@ -1,4 +1,5 @@
 import * as React from "react"
+import { button } from "./workbench-controls.js"
 
 const h = React.createElement
 
@@ -41,10 +42,10 @@ function Overlay({ kind, title, onClose, closeLabel, busy, returnFocus, children
     } },
     h("header", { className: "bureau-overlay-header" },
       h("h2", { id: titleId }, title),
-      h("button", { type: "button", className: "bureau-button bureau-overlay-close", "aria-label": closeLabel,
-        "aria-disabled": busy || undefined, onClick: () => { if (!busy) onClose() } },
-      h("svg", { width: 16, height: 16, viewBox: "0 0 16 16", "aria-hidden": true },
-        h("path", { d: "M4 4l8 8m0-8-8 8", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" })))),
+       button(h("svg", { width: 16, height: 16, viewBox: "0 0 16 16", "aria-hidden": true },
+         h("path", { d: "M4 4l8 8m0-8-8 8", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round" })),
+       { size: "icon", ghost: true, className: "bureau-overlay-close", "aria-label": closeLabel,
+         "aria-disabled": busy || undefined, onClick: () => { if (!busy) onClose() } })),
     children)
 }
 
@@ -99,11 +100,11 @@ export function MoreMenu({ label, open, onOpenChange, actions }: {
         : (index + (key === "ArrowDown" ? 1 : -1) + options.length) % options.length
       options[next]?.focus()
     } },
-    h("button", { ref: trigger, type: "button", className: "bureau-button bureau-more-trigger", "aria-label": label,
-      "aria-expanded": open, "aria-haspopup": "menu", "aria-controls": open ? menuId : undefined,
-      onClick: () => { startAtEnd.current = false; onOpenChange(!open) } },
-    h("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "currentColor", "aria-hidden": true },
-      [3, 8, 13].map(cx => h("circle", { key: cx, cx, cy: 8, r: 1.2 })))),
+     button(h("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "currentColor", "aria-hidden": true },
+       [3, 8, 13].map(cx => h("circle", { key: cx, cx, cy: 8, r: 1.2 }))),
+     { ref: trigger, size: "icon", ghost: true, className: "bureau-more-trigger", "aria-label": label,
+       "aria-expanded": open, "aria-haspopup": "menu", "aria-controls": open ? menuId : undefined,
+       onClick: () => { startAtEnd.current = false; onOpenChange(!open) } }),
     open && h("div", { ref: menu, id: menuId, role: "menu", "aria-label": label, className: "bureau-more-menu" },
       actions.map(action => h("button", { key: action.label, type: "button", role: "menuitem", tabIndex: -1, disabled: action.disabled,
         className: action.danger ? "bureau-more-danger" : undefined,

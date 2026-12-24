@@ -33,8 +33,6 @@ export const directoryStyles = `
   border-bottom: 1px solid var(--dsw-alias-border-l1);
 }
 .bureau-overlay-header h2 { flex: 1; margin: 0; font-size: var(--dsw-font-base-16-font-size); font-weight: 650; overflow-wrap: anywhere; }
-.bureau-workbench .bureau-overlay-close,
-.bureau-workbench .bureau-more-trigger { width: 32px; padding: 0; border-color: transparent; background: none; }
 .bureau-overlay-body { min-height: 0; overflow: auto; padding: 16px 20px 20px; }
 .bureau-overlay-body > :first-child { margin-top: 0; }
 .bureau-overlay-footer {
@@ -47,8 +45,6 @@ export const directoryStyles = `
   padding: 12px 20px;
   border-top: 1px solid var(--dsw-alias-border-l1);
 }
-.bureau-workbench .bureau-button-danger { color: var(--dsw-alias-state-error-primary); }
-.bureau-workbench .bureau-button-danger:hover { background: var(--dsw-alias-interactive-bg-hover-danger); }
 .bureau-control-note { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-more { position: relative; display: inline-flex; }
 .bureau-more-menu {
@@ -156,8 +152,6 @@ export const directoryStyles = `
   min-width: 0;
   gap: 9px;
   padding: 0 4px 0 0;
-  border-color: transparent;
-  background: none;
   text-align: start;
   overflow-wrap: anywhere;
 }
@@ -177,7 +171,6 @@ export const directoryStyles = `
 .bureau-employee-extra { color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .bureau-employee-status, .bureau-employee-actions { display: flex; align-items: center; gap: 8px; }
 .bureau-employee-actions { justify-content: flex-end; white-space: nowrap; }
-.bureau-workbench .bureau-employee-direct { padding: 4px 8px; }
 .bureau-employee-direct-pending { white-space: normal; text-align: end; }
 .bureau-employee-form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .bureau-overlay-drawer .bureau-employee-form .bureau-overlay-body { flex: 1; }
@@ -186,7 +179,7 @@ export const directoryStyles = `
 .bureau-employee-field textarea { resize: vertical; }
 .bureau-employee-error { margin: 0; color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xs-13); }
 .bureau-employees .bureau-employee-error { margin-block: 8px; }
-.bureau-employees-empty { margin: 12px 0 0; padding: 30px 12px; text-align: center; color: var(--dsw-alias-label-secondary); }
+.bureau-directory-empty { margin: 12px 0 0; padding: 30px 12px; text-align: center; color: var(--dsw-alias-label-secondary); }
 .bureau-workspace-options { display: grid; min-width: 0; gap: 6px; margin: 0; padding: 0; border: 0; }
 .bureau-workspace-options legend { margin-block-end: 8px; padding: 0; }
 .bureau-workspace-option {
@@ -254,8 +247,6 @@ export const directoryStyles = `
 .bureau-department-source { color: var(--dsw-alias-label-secondary); }
 .bureau-department-count { font-variant-numeric: tabular-nums; }
 .bureau-department-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; white-space: nowrap; }
-.bureau-workbench .bureau-department-edit { padding: 4px 8px; }
-.bureau-departments-empty { margin: 12px 0 0; padding: 30px 12px; text-align: center; color: var(--dsw-alias-label-secondary); }
 .bureau-department-form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .bureau-department-form .bureau-overlay-body, .bureau-department-step { flex: 1; }
 .bureau-department-fields, .bureau-department-step { display: grid; align-content: start; gap: 14px; font: var(--dsw-font-xs-13); }

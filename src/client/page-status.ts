@@ -1,4 +1,5 @@
 import * as React from "react"
+import { button } from "./workbench-controls.js"
 
 const h = React.createElement
 
@@ -10,8 +11,7 @@ export function PageLoadFailure({ message, retryLabel, retry, busy = false }: {
   message: string; retryLabel: string; retry(): void; busy?: boolean
 }) {
   return h("div", { className: "bureau-page-alert" }, h("span", { role: "alert" }, message),
-    h("button", { className: "bureau-button", type: "button", "aria-disabled": busy || undefined,
-      onClick: () => { if (!busy) retry() } }, retryLabel))
+     button(retryLabel, { "aria-disabled": busy || undefined, onClick: () => { if (!busy) retry() } }))
 }
 
 export function InlineStatus({ message }: { message?: string }) {

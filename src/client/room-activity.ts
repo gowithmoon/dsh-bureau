@@ -1,13 +1,15 @@
 import * as React from "react"
 import type { Labels } from "../shared/coordinator.js"
 import type { DirectorySnapshot } from "../shared/directory.js"
+import { groupRoomMessages } from "../shared/room-message-groups.js"
 import { roomsPath, type MessagePage, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import { RoomComposer } from "./room-composer.js"
-import { groupRoomMessages, splitRoomMentions } from "./room-message-view.js"
+import { splitRoomMentions } from "./room-message-view.js"
 import type { Draft } from "./room-send.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
 import { SessionRoleIcon } from "./session-roles.js"
+import { button, EmptyState } from "./workbench-controls.js"
 
 const h = React.createElement
 interface History { messages: RoomMessage[]; older: boolean }
@@ -107,11 +109,10 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
       onScroll: (event: React.UIEvent<HTMLDivElement>) => rememberScroll(event.currentTarget) },
       failed && h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: refresh }),
       !failed && !history && h(PageLoading, { message: t("messagesLoading") }),
-      history?.older && h("button", { type: "button", className: "bureau-button bureau-room-older", disabled: olderLoading,
-        onClick: () => void loadOlder() }, t("messagesOlder")),
+      history?.older && button(t("messagesOlder"), { className: "bureau-room-older", disabled: olderLoading, onClick: () => void loadOlder() }),
       history && (history.messages.length
         ? h(MessageTimeline, { messages: history.messages, participants, peopleNames: knownPeople, labels, t, language })
-        : h("p", { className: "bureau-room-messages-empty" }, t("messagesEmpty")))),
+        : h(EmptyState, { className: "bureau-room-messages-empty", message: t("messagesEmpty") }))),
     !!wakeWarnings?.length && h("div", { className: "bureau-room-warnings" }, wakeWarnings.map(({ target, code }) =>
       h("p", { key: target, role: "alert" }, t(`message_${code}`, { target: knownPeople.get(target) ?? target })))),
     !room.archived && h(RoomComposer, { detail, labels, t, language, directory, memory, onSent: refresh }))

@@ -7,6 +7,7 @@ import { PageLoadFailure, PageLoading } from "./page-status.js"
 import { StepIcon } from "./room-inspector.js"
 import { SessionRoleIcon } from "./session-roles.js"
 import { subscribeRoomUpdates } from "./room-updates.js"
+import { button, EmptyState } from "./workbench-controls.js"
 
 const h = React.createElement
 
@@ -72,14 +73,14 @@ function WorkspacePicker({ workspaces, path, setPath, busy, t, onShow, onCreate 
       if (!shown || event.key !== "Escape") return
       event.preventDefault(); event.stopPropagation(); dismiss()
     } },
-  h("button", { type: "button", className: "bureau-button bureau-button-primary", ref: trigger, "aria-expanded": shown,
+  button(h(ConversationIcon, { kind: "plus" }), { variant: "primary", ref: trigger, "aria-expanded": shown,
     "aria-haspopup": "dialog", "aria-controls": shown ? id : undefined, "aria-disabled": busy || undefined,
     onClick: () => { if (!busy) { if (shown) dismiss(); else { setShown(true); onShow() } } } },
-  h(ConversationIcon, { kind: "plus" }), t("newConversation")),
+  t("newConversation")),
   shown && h("div", { id, ref: popover, role: "dialog", "aria-labelledby": `${id}-heading`, tabIndex: -1,
     className: "bureau-conversation-popover" },
   h("h3", { id: `${id}-heading` }, t("chooseWorkspace")),
-  !workspaces.length ? h("p", { role: "status" }, t("noWorkspaces")) : h("form", { onSubmit: (event: React.FormEvent) => {
+  !workspaces.length ? h(EmptyState, { role: "status", message: t("noWorkspaces") }) : h("form", { onSubmit: (event: React.FormEvent) => {
     event.preventDefault()
     if (canCreate && !busy) onCreate(path, dismiss)
   } },
@@ -89,8 +90,7 @@ function WorkspacePicker({ workspaces, path, setPath, busy, t, onShow, onCreate 
         onChange: () => { if (!busy) setPath(workspace.path) }, "aria-disabled": busy || undefined }),
       h("span", null, h("strong", null, workspace.name || workspace.path), h("small", null, workspace.path))))),
   h("div", { className: "bureau-conversation-picker-actions" },
-    h("button", { type: "submit", className: "bureau-button bureau-button-primary", "aria-disabled": !canCreate || busy || undefined },
-      t("conversationCreateOpen"))))))
+    button(t("conversationCreateOpen"), { type: "submit", variant: "primary", "aria-disabled": !canCreate || busy || undefined })))))
 }
 
 export function ConversationPanel({ snapshot, labels, t, language, open, openRoom, refresh, path, setPath }: {
@@ -130,8 +130,8 @@ export function ConversationPanel({ snapshot, labels, t, language, open, openRoo
     request.error && (retrySession ? h(PageLoadFailure, { message: request.error, retryLabel: t("retry"), busy: request.busy,
       retry: () => void request.run(signal => openSession(retrySession, signal)) })
       : h("p", { className: "bureau-page-alert", role: "alert" }, request.error)),
-    snapshot.conversations.length === 0 ? h("div", { className: "bureau-conversation-empty" }, avatar,
-      h("p", null, t(snapshot.workspaces.length ? "noConversations" : "noWorkspaces"))) : h(React.Fragment, null,
+    snapshot.conversations.length === 0 ? h(EmptyState, { className: "bureau-conversation-empty", icon: avatar,
+      message: t(snapshot.workspaces.length ? "noConversations" : "noWorkspaces") }) : h(React.Fragment, null,
       failed && h(PageLoadFailure, { message: t("conversationRoomsFailed", { room: labels.room }), retryLabel: t("retry"), retry, busy: loading }),
       loading && !rooms && !failed && h(PageLoading, { message: t("roomsLoading", { room: labels.room }) }),
       h("ul", { className: "bureau-conversation-list" }, snapshot.conversations.map(item => {
