@@ -69,7 +69,8 @@ export function createMemberAttachment(host: Pick<DirectContext, "get" | "effect
   } }
 }
 
-export function installDirect(host: Pick<DirectContext, "inject">, storage: () => Promise<BureauStorage>, member: ReturnType<typeof createMemberAttachment>) {
+export function installDirect(host: Pick<DirectContext, "inject">, storage: () => Promise<BureauStorage>,
+  member: ReturnType<typeof createMemberAttachment>, rolesChanged: () => void) {
   let remove: ((id: string) => Promise<void>) | undefined
   host.inject(["agents", "sessionController", "workspaceRegistry"], ctx => {
     const direct = createDirect({ storage,
@@ -122,7 +123,9 @@ export function installDirect(host: Pick<DirectContext, "inject">, storage: () =
             const body = await readJson(req, 4096) as { employeeId?: unknown; workspaceId?: unknown } | null
             if (!body || typeof body.employeeId !== "string" || (body.workspaceId !== undefined && typeof body.workspaceId !== "string"))
               return send(400, { code: "invalid_input" })
-            send(200, await direct.open(body.employeeId, body.workspaceId))
+            const result = await direct.open(body.employeeId, body.workspaceId)
+            if (result.sessionId) rolesChanged()
+            send(200, result)
           } catch (error) {
             if (error instanceof BodyTooLarge) return send(413, { code: "invalid_input" })
             if (error instanceof SyntaxError) return send(400, { code: "invalid_input" })
@@ -134,5 +137,8 @@ export function installDirect(host: Pick<DirectContext, "inject">, storage: () =
       }), "bureau: direct session route")
     })
   })
-  return { removeEmployee: (id: string) => remove?.(id) ?? removeDirectBinding(storage, id) }
+  return { async removeEmployee(id: string) {
+    await (remove?.(id) ?? removeDirectBinding(storage, id))
+    rolesChanged()
+  } }
 }

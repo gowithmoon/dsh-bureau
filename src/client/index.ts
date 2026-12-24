@@ -6,6 +6,7 @@ import { DepartmentPanel, EmployeePanel } from "./directory.js"
 import { ConversationPanel, coordinatorRequest, SettingsPanel, type Translate } from "./coordinator.js"
 import { RoomPanel, roomStyles } from "./rooms.js"
 import { ProgressTab, type ProgressSlotProps } from "./progress-tab.js"
+import { createSessionRoles, SessionRoleIcon } from "./session-roles.js"
 
 const id = "bureau"
 const progressId = "bureau-progress"
@@ -36,7 +37,7 @@ interface ClientContext {
     getSnapshot(): LocaleSnapshot
     bind(ns: string): Translate
   }
-  sessions: { refresh(): Promise<void> }
+  sessions: { refresh(): Promise<void>; list: Parameters<typeof createSessionRoles>[0] }
   uiWorkspace: { openSession(sessionId: string): void }
   layout: { selectPanel(id: string): void }
   sidebarRightTabs: { register(definition: {
@@ -118,6 +119,7 @@ export const inject = ["slots", "locale", "uiWorkspace", "sessions", "layout", "
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(id, { en: en.panel, zh: zh.panel }), "bureau: dictionaries")
   const t = ctx.locale.bind(id)
+  const sessionRoles = createSessionRoles(ctx.sessions.list)
   let names: Partial<Labels> = {}
   let labelVersion = 0
   const labelListeners = new Set<() => void>()
@@ -164,6 +166,31 @@ export function apply(ctx: ClientContext): void {
     const labels = { ...defaultLabels[base], ...useLabels() }
     return tab.visible && h(ProgressTab, { key: sessionId, sessionId, signal: tab.signal, t, labels, reportLabels, openRoom })
   }
+  function useSessionRole(sessionId: string) {
+    const snapshot = sessionRoles.useSnapshot()
+    const { base } = useLocale(ctx)
+    if (!snapshot || !Object.hasOwn(snapshot.roles, sessionId)) return
+    const role = snapshot.roles[sessionId]
+    const label = snapshot.labels[role.kind] ?? defaultLabels[base][role.kind]
+    return { kind: role.kind, label: role.kind === "employee" && role.name ? `${label} · ${role.name}` : label }
+  }
+  function RoleMark({ sessionId }: { sessionId: string }) {
+    const role = useSessionRole(sessionId)
+    return role ? h(SessionRoleIcon, role) : null
+  }
+  function RoleHint({ sessionId }: { sessionId: string }) {
+    const role = useSessionRole(sessionId)
+    return role ? h("span", { "data-bureau-session-role-hint": role.kind,
+      style: { display: "inline-flex", alignItems: "center", gap: 4 } },
+    h(SessionRoleIcon, { ...role, decorative: true }), role.label) : null
+  }
+  ctx.effect(sessionRoles.start, "bureau: sidebar role snapshot")
+  ctx.effect(() => ctx.slots.inject("sidebar.session.row.trailing", () => ctx.slots.register({
+    name: "sidebar.session.row.trailing", id: "bureau.session-role", locale: id,
+  }, RoleMark)), "bureau: sidebar role icon")
+  ctx.effect(() => ctx.slots.inject("sidebar.session.row.hover", () => ctx.slots.register({
+    name: "sidebar.session.row.hover", id: "bureau.session-role", locale: id,
+  }, RoleHint)), "bureau: sidebar role hint")
   ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: id, locale: id },
     Main)), "bureau: main page")
   ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({

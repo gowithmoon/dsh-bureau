@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { createServer } from "node:http"
+import { once } from "node:events"
 import { expect, test, vi } from "vitest"
 import { createBureau } from "../src/host/bureau.js"
 import type { BureauStorageDomain } from "../src/host/bureau-storage.js"
@@ -111,6 +113,54 @@ test("Bureau unbinds orphan task and direct sessions while retaining valid room 
     await expect(rooms.readRoom("active-task", "room", {})).resolves.toMatchObject({ messages: [{ seq: 2, content: "Unread" }] })
     await expect(rooms.readMessages("room", {})).resolves.toMatchObject({ messages: [{ seq: 1, content: "Read" }, { seq: 2, content: "Unread" }] })
   }, (tables, home) => seedWork(tables, home))
+})
+
+test("only owners can read sidebar roles, including active and former member sessions", async () => {
+  const server = createServer()
+  const inject = ((deps: string[], setup: (value: unknown) => void) => {
+    if (deps.length !== 1 || deps[0] !== "webServer") return
+    setup({ effect: (acquire: () => unknown) => acquire(), webServer: {
+      register(route: { path: string; auth: string; handler: Parameters<typeof createServer>[0] }) {
+        if (route.path !== "/api/bureau/session-roles") return
+        expect(route.auth).toBe("required")
+        server.on("request", (req, res) => {
+          const kind = req.headers["x-test-peer"]
+          void (route.handler as Function)(req, res, kind ? { principal: { kind } } : undefined)
+        })
+      },
+    } })
+  }) as Host["inject"]
+  await boot(async () => {
+    expect(server.listenerCount("request")).toBe(1)
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const address = server.address() as { port: number }
+    const read = (kind?: string) => fetch(`http://127.0.0.1:${address.port}/api/bureau/session-roles`, {
+      headers: kind ? { "x-test-peer": kind } : {},
+    })
+    try {
+      expect((await read()).status).toBe(403)
+      expect((await read("guest")).status).toBe(403)
+      const response = await read("owner")
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ labels: { coordinator: "统筹" }, roles: {
+        owner: { kind: "coordinator" },
+        "active-task": { kind: "employee", name: "Member" },
+        "active-direct": { kind: "employee", name: "Member" },
+        "deleted-member-task": { kind: "employee" },
+        "deleted-room-task": { kind: "employee" },
+        "deleted-direct": { kind: "employee" },
+        "replaced-task": { kind: "employee" },
+      } })
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
+  }, async (tables, home) => {
+    await seedWork(tables, home)
+    const state = tables.get("state")!
+    state.set("coordinator-bindings", { version: 1, value: [{ kind: "coordinator", sessionId: "owner", preset: "default",
+      createdAt: 1, workspace: { path: "/workspace", name: "Workspace" } }] })
+    state.set("labels", { version: 1, value: { coordinator: "统筹" } })
+    tables.set("former_member_sessions", new Map([["replaced-task", { version: 1, value: true }]]))
+  }, inject)
 })
 
 async function seedWork(tables: Map<string, Map<string, unknown>>, home: string) {

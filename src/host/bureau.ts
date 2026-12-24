@@ -4,6 +4,7 @@ import type { BureauStorage } from "./bureau-storage.js"
 import type { createDirectory } from "./directory.js"
 import type { createRooms } from "./rooms.js"
 import { StorageError } from "./storage.js"
+import { readSessionRoles } from "./session-roles.js"
 
 import type { MemberAgent } from "./member-access.js"
 
@@ -36,6 +37,10 @@ export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, 
     },
     async sessionProgress(sessionId: string) {
       return (await (modules?.rooms ?? unavailable)()).sessionProgress(sessionId)
+    },
+    async sessionRoles() {
+      const [store, rooms] = await Promise.all([(modules?.storage ?? unavailable)(), (modules?.rooms ?? unavailable)()])
+      return readSessionRoles(store, rooms.taskBindings)
     },
   }
 }

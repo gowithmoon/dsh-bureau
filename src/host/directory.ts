@@ -104,6 +104,7 @@ export function createDirectory(deps: Dependencies) {
         employees.set(record.id, record)
       }
       for (const [id, record] of pending) await people.put(id, record)
+      deps.onEmployeeChange?.()
       return { changedEmployees: [...pending.values()].map(({ id, name }) => ({ id, name })) }
     }),
     read: (lang: Language = "en") => run(async () => { await open(lang); return snapshot(await catalog()) }),

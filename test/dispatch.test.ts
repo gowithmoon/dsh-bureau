@@ -245,7 +245,7 @@ it("guides the coordinator through delegation, progress, and direct replies on e
     on(event, callback) { if (event === "agent/created") attach = callback },
   }
   let attach!: (event: { agent: typeof owner.agent }) => void | Promise<undefined>
-  installCoordinator(host, bureau)
+  installCoordinator(host, bureau, () => {})
   await attach({ agent: owner.agent })
 
   const first = await owner.prompt()
@@ -322,7 +322,7 @@ it("keeps a direct session text-only when modified labels and persona arrive nex
     webServer: { register: () => () => {} },
     on(event, callback) { if (event === "agent/created") attach = callback },
   }
-  installDirect(host, bureau.storage, createMemberAttachment(host, bureau.storage))
+  installDirect(host, bureau.storage, createMemberAttachment(host, bureau.storage), () => {})
   await attach({ agent: agent.agent })
   const first = await agent.prompt()
   expect(first).toContain("单聊")

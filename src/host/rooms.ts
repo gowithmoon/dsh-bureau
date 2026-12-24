@@ -97,6 +97,7 @@ interface Dependencies {
   onChange?(id: string): void
   wake?(request: RoomWake): Promise<WakeWarning | "skipped" | undefined>
   onTaskRemoved?(sessionId: string): void
+  onSessionRolesChange?(): void
 }
 
 export function createRooms(deps: Dependencies) {
@@ -163,6 +164,7 @@ export function createRooms(deps: Dependencies) {
     await cursors.delete(cursorKey(binding.roomId, bindingKey(binding)))
     await sessions.delete(bindingKey(binding))
     deps.onTaskRemoved?.(binding.sessionId)
+    deps.onSessionRolesChange?.()
   }
   const readProgress = (roomId: string) => progress.get(roomId) ?? null
   const progressSummary = ({ id, title }: Room): SessionProgress["rooms"][number] => ({ id, title, progress: readProgress(id) })
@@ -351,6 +353,7 @@ export function createRooms(deps: Dependencies) {
       if (!sessions.get(sessionId) && !sessions.entries().some(([, binding]) => binding.sessionId === sessionId)) return
       return membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId)))
     },
+    taskBindings: () => taskRecords().map(({ sessionId, employeeId }) => ({ sessionId, employeeId })),
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
     canDispatch,
@@ -392,6 +395,7 @@ export function createRooms(deps: Dependencies) {
       } else {
         await sessions.put(sessionId, { roomId, employeeId, sessionId })
       }
+      deps.onSessionRolesChange?.()
       deps.onChange?.(roomId)
     }),
     postUserMessage: (roomId: unknown, input: MessageInput) =>

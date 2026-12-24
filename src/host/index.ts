@@ -19,6 +19,7 @@ import { directoryPath } from "../shared/directory.js"
 import { statusPath } from "../shared/status.js"
 import { memberHistory } from "./member-history.js"
 import { decodeEmployee } from "./directory-validation.js"
+import { sessionRolesPath } from "../shared/session-roles.js"
 
 interface HostContext {
   effect(acquire: () => () => void | Promise<void>, label: string): unknown
@@ -73,7 +74,7 @@ export function apply(ctx: HostContext): void {
   function getDirectory(store: Awaited<ReturnType<typeof openDomain>>) {
     return directory ??= createDirectory({
       storage: store,
-      onEmployeeChange: member.refresh,
+      onEmployeeChange() { events.sessionRolesChanged(); member.refresh() },
       async onEmployeeDelete(id) { await direct.removeEmployee(id); await (await bureau.rooms()).removeEmployee(id) },
       skills: { async list() {
         const registry = ctx.get("skills") as { list(): Promise<readonly { name: string; description: string }[]> }
@@ -91,6 +92,7 @@ export function apply(ctx: HostContext): void {
       isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
       wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
       onTaskRemoved: id => task?.release(id),
+      onSessionRolesChange: events.sessionRolesChanged,
       async workspaces() {
         const registry = ctx.get("workspaceRegistry") as { list(): readonly { path: string; title: string }[] }
         return registry.list().map(({ path, title }) => ({ path, name: title }))
@@ -125,8 +127,8 @@ export function apply(ctx: HostContext): void {
     async rooms() { return getRooms(await storage(), await messages()) },
   })
   ctx.provide("bureau", bureau)
-  installCoordinator(ctx, bureau)
-  direct = installDirect(ctx, bureau.storage, member)
+  installCoordinator(ctx, bureau, events.sessionRolesChanged)
+  direct = installDirect(ctx, bureau.storage, member, events.sessionRolesChanged)
   task = installTaskHost(ctx, bureau)
 
   ctx.inject(["webServer"], (web) => {
@@ -136,6 +138,22 @@ export function apply(ctx: HostContext): void {
     web.effect(() => web.webServer.register({
       kind: "exact", path: roomEventsPath, auth: "required", handler: events.handler,
     }), "bureau: room events route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: sessionRolesPath, auth: "required",
+      async handler(req, res, peer) {
+        const send = (status: number, value: unknown) => {
+          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" })
+          res.end(JSON.stringify(value))
+        }
+        if (peer?.principal.kind !== "owner" || req.headers["sec-fetch-site"] === "cross-site") return send(403, { code: "forbidden" })
+        if (req.method !== "GET") { res.setHeader("Allow", "GET"); return send(405, { code: "invalid_input" }) }
+        try { return send(200, await bureau.sessionRoles()) }
+        catch (error) {
+          console.error("Bureau session roles request failed", error)
+          return send(503, { code: "operation_failed" })
+        }
+      },
+    }), "bureau: session roles route")
     web.effect(() => web.webServer.register({
       kind: "exact", path: sessionProgressPath, auth: "required",
       async handler(req, res, peer) {

@@ -35,7 +35,7 @@ interface CoordinatorContext {
 }
 declare function handlerSignature(req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }): Promise<void>
 
-export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bureau: ReturnType<typeof createBureau>) {
+export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bureau: ReturnType<typeof createBureau>, rolesChanged: () => void) {
   host.inject(["agents", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const { storage } = bureau
     const bindings = coordinatorBindings(storage)
@@ -128,7 +128,11 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
               req.headers["content-type"]?.split(";")[0] !== "application/json") return reply(403, { code: "forbidden" })
             const body = await requestBody(req)
             action = typeof body?.action === "string" ? body.action : ""
-            if (action === "create" && typeof body.cwd === "string") return reply(201, await facade.create(body.cwd))
+            if (action === "create" && typeof body.cwd === "string") {
+              const result = await facade.create(body.cwd)
+              rolesChanged()
+              return reply(201, result)
+            }
             if (action === "open" && typeof body.sessionId === "string") {
               const result = await facade.open(body.sessionId)
               const agent = ctx.agents.get(body.sessionId)
@@ -137,6 +141,7 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
             }
             if (action === "labels") {
               const labels: Partial<Labels> = await facade.setLabels(body.labels)
+              rolesChanged()
               prompt = await facade.persona()
               return reply(200, { labels })
             }

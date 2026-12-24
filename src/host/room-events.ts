@@ -1,17 +1,17 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { sessionRolesEvent } from "../shared/session-roles.js"
 
 export function createRoomEvents() {
   const peers = new Set<ServerResponse>()
   let closed = false
+  function publish(event: string, data: unknown) {
+    for (const res of peers) {
+      if (!res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)) res.destroy()
+    }
+  }
   return {
-    publish(id: string) {
-      for (const res of peers) {
-        if (!res.write(`event: room
-data: ${JSON.stringify(id)}
-
-`)) res.destroy()
-      }
-    },
+    publish: (id: string) => publish("room", id),
+    sessionRolesChanged: () => publish(sessionRolesEvent, null),
     close() {
       closed = true
       for (const res of peers) res.end()
