@@ -1,14 +1,16 @@
 import * as React from "react"
 import type { Labels } from "../shared/coordinator.js"
 import type { DirectorySnapshot } from "../shared/directory.js"
+import { groupRoomMessages } from "../shared/room-message-groups.js"
 import type { RoomDetails, RoomMessage } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import { RoomAvatar } from "./room-avatar.js"
 import { RoomComposer } from "./room-composer.js"
 import { mergeRoomMessagePage, readRoomMessagePage, readRoomMessageUpdates, type RoomMessageHistory } from "./room-message-request.js"
-import { groupRoomMessages, splitRoomMentions } from "./room-message-view.js"
+import { splitRoomMentions } from "./room-message-view.js"
 import type { Draft } from "./room-send.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
+import { button, EmptyState } from "./workbench-controls.js"
 
 const h = React.createElement
 export interface RoomThreadMemory {
@@ -83,14 +85,13 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
   return h(React.Fragment, null,
     h("div", { ref: scrollBox, className: "bureau-room-timeline", role: "region", tabIndex: 0, "aria-label": t("roomMessages"),
       onScroll: (event: React.UIEvent<HTMLDivElement>) => rememberScroll(event.currentTarget) },
-       updatesFailed && h(PageLoadFailure, { message: t("messagesLoadFailed"), retryLabel: t("retry"), retry: refresh }),
-       olderFailed && h(PageLoadFailure, { message: t("messagesOlderFailed"), retryLabel: t("retry"), retry: () => void loadOlder(), busy: olderLoading }),
-       !updatesFailed && !history && h(PageLoading, { message: t("messagesLoading") }),
-      history?.older && h("button", { type: "button", className: "bureau-button bureau-room-older", disabled: olderLoading,
-        onClick: () => void loadOlder() }, t("messagesOlder")),
+      updatesFailed && h(PageLoadFailure, { message: t("messagesLoadFailed"), retryLabel: t("retry"), retry: refresh }),
+      olderFailed && h(PageLoadFailure, { message: t("messagesOlderFailed"), retryLabel: t("retry"), retry: () => void loadOlder(), busy: olderLoading }),
+      !updatesFailed && !history && h(PageLoading, { message: t("messagesLoading") }),
+      history?.older && button(t("messagesOlder"), { className: "bureau-room-older", disabled: olderLoading, onClick: () => void loadOlder() }),
       history && (history.messages.length
-         ? h(MessageTimeline, { messages: history.messages, participants, peopleNames: knownPeople, directory, labels, t, language })
-        : h("p", { className: "bureau-room-messages-empty" }, t("messagesEmpty")))),
+        ? h(MessageTimeline, { messages: history.messages, participants, peopleNames: knownPeople, directory, labels, t, language })
+        : h(EmptyState, { className: "bureau-room-messages-empty", message: t("messagesEmpty") }))),
     !!wakeWarnings?.length && h("div", { className: "bureau-room-warnings" }, wakeWarnings.map(({ target, code }) =>
       h("p", { key: target, role: "alert" }, t(`message_${code}`, { target: knownPeople.get(target) ?? target })))),
     !room.archived && h(RoomComposer, { detail, labels, t, language, directory, memory, onSent: refresh }))

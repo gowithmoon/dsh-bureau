@@ -9,6 +9,7 @@ import { employeeGroups, selectEmployeeTemplate, type EmployeeDraft } from "./em
 import { EmployeeTaskSessions } from "./employee-task-sessions.js"
 import { openEmployeeDirect, type DirectOpen, type DirectSelection } from "./direct-open.js"
 import { changedDirectoryFields } from "./directory-diff.js"
+import { button, EmptyState } from "./workbench-controls.js"
 import { translator, type DirectoryTranslate, type PanelProps } from "./directory-locale.js"
 
 const h = React.createElement
@@ -97,11 +98,6 @@ type EditorProps = Pick<DirectoryState, "busy" | "writeError" | "mutate"> & { t:
 
 const blankEmployee: EmployeeInput = { name: "", title: "", persona: "", departmentIds: [], skills: [], mcp: [], disabled: false }
 
-function workbenchButton(text: string, props: React.ComponentPropsWithRef<"button"> & { "data-bureau-initial-focus"?: boolean } = {}) {
-  const { className, ...options } = props
-  return h("button", { type: "button", ...options, className: className ? `bureau-button ${className}` : "bureau-button" }, text)
-}
-
 function employeeError(t: T, error?: keyof typeof en, id?: string) {
   return error && h("p", { id, className: "bureau-employee-error", role: "alert" }, t(error))
 }
@@ -185,8 +181,8 @@ function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close
       !focusTasks && taskSessions),
     h("div", { className: "bureau-overlay-footer" },
       busy && h("span", { role: "status", className: "bureau-control-note" }, t("saving")),
-      workbenchButton(t("cancel"), { onClick: close, disabled: busy }),
-      workbenchButton(t("save"), { className: "bureau-button-primary", type: "submit", disabled: busy }))))
+       button(t("cancel"), { onClick: close, disabled: busy }),
+       button(t("save"), { variant: "primary", type: "submit", disabled: busy }))))
 }
 
 type DirectTarget = { rowId: string; employee: EmployeeView; trigger: HTMLElement }
@@ -237,12 +233,12 @@ function DirectDialog({ attempt, t, close, confirm, retry, returnFocus }: { atte
         workspaces.map(ws => h("label", { className: "bureau-workspace-option", key: ws.id },
           h("input", { type: "radio", name: workspacesId, checked: selection === ws.id, onChange: () => select(ws.id) }),
           h("span", null, ws.title || ws.path), ws.title && h("small", { className: "bureau-control-note" }, ws.path))))
-      : h("p", null, t("directNoWorkspaces"))), employeeError(t, error)),
+       : h(EmptyState, { message: t("directNoWorkspaces") })), employeeError(t, error)),
     h("div", { className: "bureau-overlay-footer" },
       pending && h("span", { role: "status", className: "bureau-control-note" }, t("openingDirect")),
-      workbenchButton(t("cancel"), { onClick: close, disabled: pending, "data-bureau-initial-focus": true }),
-      (nativeRetry || !!workspaces?.length) && workbenchButton(t(nativeRetry || retryingWorkspace ? "retry" : "openDirect"),
-        { type: "submit", className: "bureau-button-primary", disabled: (!selection && !nativeRetry) || pending }))))
+       button(t("cancel"), { onClick: close, disabled: pending, "data-bureau-initial-focus": true }),
+       (nativeRetry || !!workspaces?.length) && button(t(nativeRetry || retryingWorkspace ? "retry" : "openDirect"),
+         { type: "submit", variant: "primary", disabled: (!selection && !nativeRetry) || pending }))))
 }
 
 function departmentColor(color?: string) {
@@ -270,15 +266,15 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
     h("div", { className: "bureau-employees-toolbar" },
       h("p", { className: "bureau-employees-summary" }, snapshot && [t("employeeCount", { count: employees.length }),
         disabledCount > 0 && t("disabledCount", { count: disabledCount })].filter(Boolean).join(" · ")),
-      loadError && workbenchButton(t("retry"), { onClick: refresh, disabled: busy }),
-      workbenchButton(t("newEmployee"), { ref: newButton, className: "bureau-button-primary", disabled: !snapshot || busy || direct.attempt?.pending,
+       loadError && button(t("retry"), { onClick: refresh, disabled: busy }),
+       button(t("newEmployee"), { ref: newButton, variant: "primary", disabled: !snapshot || busy || direct.attempt?.pending,
         onClick: (event: React.MouseEvent<HTMLButtonElement>) => open({ kind: "new", trigger: event.currentTarget }) })),
     employeeError(t, loadError), !editor && employeeError(t, writeError),
     h("p", { className: "bureau-inline-status", role: "status" },
       !editor && busy ? t("saving") : !snapshot && !loadError ? t("loading") : saved ?? ""),
     snapshot?.capabilities.warnings.includes("skills") && h("p", { className: "bureau-control-note" }, t("skillsWarning")),
     snapshot?.capabilities.warnings.includes("mcp") && h("p", { className: "bureau-control-note" }, t("mcpWarning")),
-    snapshot && (groups.length === 0 ? h("p", { className: "bureau-employees-empty" }, t("noEmployees"))
+     snapshot && (groups.length === 0 ? h(EmptyState, { className: "bureau-directory-empty", message: t("noEmployees") })
       : h("table", { className: "bureau-employees-table", "aria-label": t("employee") },
         h("thead", null, h("tr", null,
           h("th", { scope: "col" }, t("name")), h("th", { scope: "col", className: "bureau-employee-extra" }, t("membership")),
@@ -299,11 +295,11 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
             const deleting = (trigger: HTMLElement) => open({ kind: "delete", employee, trigger })
             return h("tr", { id: rowId, key: rowId, className: "bureau-employee-row", "data-disabled": disabled || undefined },
               h("th", { scope: "row", className: "bureau-employee-name-cell" },
-                h("button", { type: "button", className: "bureau-button bureau-employee-name",
-                  "aria-disabled": (busy || direct.attempt?.pending) || undefined,
-                  onClick: (event: React.MouseEvent<HTMLButtonElement>) => { if (!busy && !direct.attempt?.pending) edit(event.currentTarget) } },
-                h("span", { className: "bureau-employee-avatar", "aria-hidden": true, style: departmentColor(color) }, Array.from(name)[0]),
-                h("span", null, h("strong", null, name), h("small", { className: "bureau-control-note" }, title || t("noTitle"))))),
+                 button(h("span", { className: "bureau-employee-avatar", "aria-hidden": true, style: departmentColor(color) }, Array.from(name)[0]),
+                   { ghost: true, className: "bureau-employee-name",
+                   "aria-disabled": (busy || direct.attempt?.pending) || undefined,
+                   onClick: (event: React.MouseEvent<HTMLButtonElement>) => { if (!busy && !direct.attempt?.pending) edit(event.currentTarget) } },
+                 h("span", null, h("strong", null, name), h("small", { className: "bureau-control-note" }, title || t("noTitle"))))),
               h("td", { className: "bureau-employee-extra" }, memberships.map(item => item.name).join(t("separator")) || t("unassigned")),
               h("td", { className: "bureau-employee-extra" }, t("counts", { skills: skills.length, mcp: mcp.length })),
               h("td", null, h("div", { className: "bureau-employee-status" },
@@ -314,8 +310,8 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
                       .finally(() => setToggle(undefined))
                   } }), h("span", { className: "bureau-control-note" }, t(disabled ? "disabled" : "enabled")))),
               h("td", null, h("div", { className: "bureau-employee-actions" },
-                 workbenchButton(t(rowDirect?.retry && !rowDirect.workspaces ? "retry" : "direct"),
-                   { className: "bureau-employee-direct", disabled: disabled || !props.openNativeSession,
+                  button(t(rowDirect?.retry && !rowDirect.workspaces ? "retry" : "direct"),
+                    { size: "small", className: "bureau-employee-direct", disabled: disabled || !props.openNativeSession,
                   "aria-disabled": (busy || direct.attempt?.pending) || undefined,
                   onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
                     if (busy || direct.attempt?.pending) return
@@ -344,8 +340,8 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
       busy, returnFocus: restore(editor.trigger) },
     h("div", { className: "bureau-overlay-body" }, h("p", null, t("deleteEmployee", { name: editor.employee.name })), employeeError(t, writeError)),
     h("div", { className: "bureau-overlay-footer" }, busy && h("span", { role: "status" }, t("saving")),
-      workbenchButton(t("cancel"), { onClick: close, disabled: busy, "data-bureau-initial-focus": true }),
-      workbenchButton(t("remove"), { className: "bureau-button-danger", disabled: busy,
+       button(t("cancel"), { onClick: close, disabled: busy, "data-bureau-initial-focus": true }),
+       button(t("remove"), { variant: "danger", disabled: busy,
         onClick: () => { void mutate({ action: "employee.delete", id: editor.employee.id, confirmed: true },
           t("employeeDeleted", { name: editor.employee.name })).then(success => { if (success) close() }) } }))))
 }

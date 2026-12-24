@@ -8,6 +8,7 @@ import { RoomAvatar } from "./room-avatar.js"
 import { previewRoomWake, roomMentionQuery } from "./room-message-view.js"
 import { useRoomEscapeLayer } from "./room-escape-context.js"
 import { editRoomDraft, sendRoomDraft, type Draft, type DraftEdit, type SendError } from "./room-send.js"
+import { button } from "./workbench-controls.js"
 
 const h = React.createElement
 
@@ -150,6 +151,6 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
       h("span", { id: hintId, className: "bureau-room-wake-preview" }, wakeText,
         !!disabledNames?.length && h("span", null, " · ", new Intl.ListFormat(language).format(disabledNames))),
       h("kbd", { className: "bureau-room-send-key" }, "Ctrl / ⌘ ↵"),
-      h("button", { type: "submit", className: "bureau-button bureau-room-send", disabled: sending || !draft.text.trim(),
-        "aria-keyshortcuts": "Control+Enter Meta+Enter" }, t(sending ? "messageSending" : "messageSend"))))
+      button(t(sending ? "messageSending" : "messageSend"), { type: "submit", className: "bureau-room-send",
+        disabled: sending || !draft.text.trim(), "aria-keyshortcuts": "Control+Enter Meta+Enter" })))
 }

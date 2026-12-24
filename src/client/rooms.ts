@@ -11,6 +11,7 @@ import { RoomInspector, StepIcon } from "./room-inspector.js"
 import { subscribeRoomUpdates } from "./room-updates.js"
 import { createRoomEscape } from "./room-escape.js"
 import { RoomEscapeContext } from "./room-escape-context.js"
+import { button, EmptyState, SegmentedFilter } from "./workbench-controls.js"
 
 const h = React.createElement
 type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
@@ -108,17 +109,17 @@ export function RoomPanel(props: Props) {
   const today = new Date().toDateString()
   return h("div", { className: "bureau-rooms", "data-bureau-room-thread": !missing && !!id && showThread },
     h("section", { className: "bureau-room-sidebar", "aria-label": labels.room },
-      h("div", { className: "bureau-room-filters", role: "group", "aria-label": t("roomsFilter", labels) },
-        h("button", { type: "button", ref: activeFilter, "aria-pressed": !archivedSegment, onClick: () => selectSegment(false) },
-          t("roomsActive"), active && h("span", null, active.length.toLocaleString(language))),
-        h("button", { type: "button", ref: archiveFilter, "aria-pressed": archivedSegment, onClick: () => selectSegment(true) },
-          t("roomArchived"), archived && h("span", null, archived.length.toLocaleString(language)))),
+      h(SegmentedFilter, { className: "bureau-room-filters", label: t("roomsFilter", labels),
+        selected: archivedSegment ? "archived" : "active", onChange: id => selectSegment(id === "archived"), options: [
+          { id: "active", label: t("roomsActive"), count: active?.length.toLocaleString(language), ref: activeFilter },
+          { id: "archived", label: t("roomArchived"), count: archived?.length.toLocaleString(language), ref: archiveFilter },
+        ] }),
       h(InlineStatus, { message: announcement && t(announcement.action === "archive" ? "roomArchivedFeedback" : "roomRestoredFeedback", announcement) }),
       missing && h("p", { className: "bureau-room-list-note", role: "status" }, t("progressRoomUnavailable", labels)),
       failed && h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: refresh }),
       loading && h(PageLoading, { message: t("roomsLoading", labels) }),
-      visible && !visible.length && h("p", { className: "bureau-room-list-note" },
-        t(archivedSegment ? "roomsArchivedEmpty" : "roomsActiveEmpty", labels)),
+      visible && !visible.length && h(EmptyState, { className: "bureau-room-list-note",
+        message: t(archivedSegment ? "roomsArchivedEmpty" : "roomsActiveEmpty", labels) }),
       !!visible?.length && h("ul", { ref: list, className: "bureau-room-list", "aria-label": labels.room }, visible.map(room => {
         const lastActivity = room.lastMessageAt ?? room.createdAt
         const lastTime = new Date(lastActivity)
@@ -262,22 +263,23 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   return h(RoomEscapeContext.Provider, { value: roomEscape },
     h("article", { className: "bureau-room-thread", "aria-label": room?.title },
       h("header", { className: "bureau-room-thread-header" },
-        h("button", { ref: backButton, type: "button", className: "bureau-button bureau-room-back", onClick: goBack }, t("roomsBack", labels)),
+        button(t("roomsBack", labels), { ref: backButton, className: "bureau-room-back", onClick: goBack }),
         room && (editing && !room.archived ? h("form", { ref: renameForm, className: "bureau-room-rename", onSubmit: (event: React.FormEvent) => {
           event.preventDefault()
           if (title.trim() && !busy) mutate({ action: "rename", roomId: id, title })
         } },
         h("input", { ref: titleInput, className: "bureau-input", "aria-label": t("roomTitle", labels), value: title, readOnly: busy,
           onChange: (event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value) }),
-        h("button", { type: "submit", className: "bureau-button", disabled: busy || !title.trim() }, t("save")),
-        h("button", { type: "button", className: "bureau-button", disabled: busy, onClick: cancelRename }, t("roomCancel")))
-          : h(React.Fragment, null, h("h2", null, room.title), !room.archived && h("button", { ref: renameButton,
-            type: "button", className: "bureau-button bureau-room-rename-trigger", disabled: busy, "aria-label": t("roomRename", labels), title: t("roomRename", labels),
-            onClick: () => { setTitle(room.title); setRenamed(false); edit(true) } },
-          h("svg", { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.4,
-            strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: "m3 10.5 7.9-7.9 2.5 2.5L5.5 13H3Zm6.5-6.5L12 6.5" }))))),
-        detail && h("button", { ref: inspectorToggle, type: "button", className: "bureau-button bureau-room-inspector-toggle",
-          "aria-expanded": showInspector, "aria-controls": inspectorId, onClick: () => setInspector(value => !value) }, t("roomDetails"))),
+        button(t("save"), { type: "submit", disabled: busy || !title.trim() }),
+        button(t("roomCancel"), { disabled: busy, onClick: cancelRename }))
+          : h(React.Fragment, null, h("h2", null, room.title), !room.archived && button(
+            h("svg", { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.4,
+              strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: "m3 10.5 7.9-7.9 2.5 2.5L5.5 13H3Zm6.5-6.5L12 6.5" })),
+            { ref: renameButton, ghost: true, className: "bureau-room-rename-trigger", disabled: busy,
+              "aria-label": t("roomRename", labels), title: t("roomRename", labels),
+              onClick: () => { setTitle(room.title); setRenamed(false); edit(true) } }))),
+        detail && button(t("roomDetails"), { ref: inspectorToggle, className: "bureau-room-inspector-toggle",
+          "aria-expanded": showInspector, "aria-controls": inspectorId, onClick: () => setInspector(value => !value) })),
       room && h("div", { className: "bureau-room-thread-meta" },
         h("span", { title: room.workspacePath, className: "bureau-room-meta-workspace" },
           h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.3,
@@ -294,7 +296,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
        !detail && !detailFailed && h(PageLoading, { message: t("roomsLoading", labels) }),
       room?.archived && h("div", { className: "bureau-room-readonly" },
         h("span", null, t("roomArchiveReadOnly", labels)),
-        h("button", { type: "button", className: "bureau-button", disabled: busy, onClick: restore }, t("roomRestore")),
+        button(t("roomRestore"), { disabled: busy, onClick: restore }),
         failure === "restore" && h("span", { role: "alert" }, t("failed"))),
       detail && h(RoomMessages, { detail, labels, t, language, activity, visible: showThread, memory, directory })),
     detail && h(RoomInspector, { id: inspectorId, detail, labels, t, language,

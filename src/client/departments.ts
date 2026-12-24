@@ -6,16 +6,12 @@ import { useDirectory, type DirectoryState } from "./directory.js"
 import { translator, type DirectoryTranslate, type PanelProps } from "./directory-locale.js"
 import { defaultFields, departmentColors, departmentDraft, departmentSave, initialDefaultRecipients,
   prepareDefaultReplacement, restoredBuiltins } from "./department-view.js"
+import { button, EmptyState } from "./workbench-controls.js"
 
 const h = React.createElement
 type Key = Parameters<DirectoryTranslate>[0]
 type OverlayProps = Pick<DirectoryState, "mutate" | "writeError" | "busy"> & {
   t: DirectoryTranslate; close(): void; returnFocus(): HTMLElement | null
-}
-
-function button(text: string, props: React.ComponentPropsWithRef<"button"> & { "data-bureau-initial-focus"?: boolean } = {}) {
-  const { className, ...attributes } = props
-  return h("button", { type: "button", ...attributes, className: className ? `bureau-button ${className}` : "bureau-button" }, text)
 }
 
 function error(t: DirectoryTranslate, key?: Key, id?: string) {
@@ -116,7 +112,7 @@ function DepartmentEditor({ t, department, snapshot, busy, writeError, close, re
         error(t, writeError === "invalid_name" ? undefined : writeError))),
     h("div", { className: "bureau-overlay-footer" }, warning(t, busy),
       button(t("cancel"), { onClick: close, disabled: busy }),
-      button(t("save"), { type: "submit", className: "bureau-button-primary", disabled: busy }))))
+       button(t("save"), { type: "submit", variant: "primary", disabled: busy }))))
 }
 
 function ApplyDefaults({ t, department, employees, close, returnFocus, busy, writeError, mutate }: OverlayProps & {
@@ -152,11 +148,11 @@ function ApplyDefaults({ t, department, employees, close, returnFocus, busy, wri
     h("div", { className: "bureau-overlay-footer" }, warning(t, busy), confirmation
       ? h(React.Fragment, null,
         button(t("back"), { ref: backTarget, onClick: () => go(), disabled: busy }),
-        button(t("replaceDefaults"), { className: "bureau-button-primary", disabled: busy, onClick: () => {
+         button(t("replaceDefaults"), { variant: "primary", disabled: busy, onClick: () => {
           void mutate(confirmation.command, t("defaultsApplied")).then(success => { if (success) close() })
         } }))
       : h(React.Fragment, null, button(t("cancel"), { onClick: close }),
-        button(t("next"), { ref: nextTarget, className: "bureau-button-primary", disabled: !ready, onClick: () => { if (ready) go(ready) } }))))
+         button(t("next"), { ref: nextTarget, variant: "primary", disabled: !ready, onClick: () => { if (ready) go(ready) } }))))
 }
 
 function DeleteDepartment({ department, t, close, returnFocus, busy, writeError, mutate }: OverlayProps & { department: DepartmentView }) {
@@ -164,7 +160,7 @@ function DeleteDepartment({ department, t, close, returnFocus, busy, writeError,
     h("div", { className: "bureau-overlay-body" }, h("p", null, t("deleteDepartment", { name: department.name })), error(t, writeError)),
     h("div", { className: "bureau-overlay-footer" }, warning(t, busy),
       button(t("cancel"), { onClick: close, disabled: busy, "data-bureau-initial-focus": true }),
-      button(t("remove"), { className: "bureau-button-danger", disabled: busy, onClick: () => {
+       button(t("remove"), { variant: "danger", disabled: busy, onClick: () => {
         void mutate({ action: "department.delete", id: department.id, confirmed: true }, t("departmentDeleted", { name: department.name }))
           .then(success => { if (success) close() })
       } })))
@@ -206,7 +202,7 @@ export function DepartmentPanel(props: PanelProps = {}) {
       h("p", { className: "bureau-departments-summary" }, snapshot && t("departmentCount", { count: snapshot.departments.length })),
       loadError && button(t("retry"), { onClick: refresh, disabled: busy }),
       button(t("restore"), { disabled: !snapshot, "aria-disabled": busy || undefined, onClick: () => { if (!busy) restore() } }),
-      button(t("newDepartment"), { ref: newButton, className: "bureau-button-primary", disabled: !snapshot,
+       button(t("newDepartment"), { ref: newButton, variant: "primary", disabled: !snapshot,
         "aria-disabled": busy || undefined, onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
           if (!busy) open({ kind: "new", trigger: event.currentTarget })
         } })),
@@ -234,7 +230,7 @@ export function DepartmentPanel(props: PanelProps = {}) {
           h("td", { className: "bureau-department-count" }, t("counts", { skills: defaultSkills.length, mcp: defaultMcp.length })),
           h("td", { className: "bureau-department-source" }, t(builtin ? "builtin" : "customDepartment")),
           h("td", null, h("div", { className: "bureau-department-actions" },
-            button(t("edit"), { className: "bureau-department-edit", "aria-label": t("editDepartment", { name }),
+             button(t("edit"), { size: "small", "aria-label": t("editDepartment", { name }),
               "aria-disabled": busy || undefined, onClick: (event: React.MouseEvent<HTMLButtonElement>) => edit(event.currentTarget) }),
             h(MoreMenu, { label: t("moreDepartment", { name }), open: menuRow === id,
               onOpenChange: open => setMenuRow(current => open && !busy ? id : current === id ? undefined : current),
@@ -243,7 +239,7 @@ export function DepartmentPanel(props: PanelProps = {}) {
                 { label: t("apply"), disabled: busy, onSelect: trigger => open({ kind: "apply", department, trigger }) },
                 { label: t("remove"), disabled: busy, danger: true, onSelect: trigger => open({ kind: "delete", department, trigger }) },
               ] }))))
-      }))) : h("p", { className: "bureau-departments-empty" }, t("noDepartments"))),
+       }))) : h(EmptyState, { className: "bureau-directory-empty", message: t("noDepartments") })),
     snapshot && (editor?.kind === "new" || editor?.kind === "edit") && h(DepartmentEditor,
       { ...overlay, snapshot, department: editor.kind === "edit" ? editor.department : undefined }),
     snapshot && editor?.kind === "apply" && h(ApplyDefaults, { ...overlay, department: editor.department, employees: snapshot.employees }),

@@ -6,6 +6,7 @@ import type { Translate } from "./coordinator.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
 import { readSessionProgress } from "./progress-request.js"
 import { progressTabStyles } from "./progress-tab-styles.js"
+import { EmptyState } from "./workbench-controls.js"
 
 const h = React.createElement
 const glyphs = {
@@ -98,8 +99,8 @@ export function ProgressTab({ sessionId, signal, t, labels, reportLabels, openRo
     }),
     (retrying || (!error && !progress)) && h(PageLoading, { message: t("progressLoading", labels) }),
     rooms.length ? rooms.map(room => h(ProgressRoom, { key: room.id, room, labels, t, open: () => open(room.id) }))
-      : progress && !error && h("div", { className: "bureau-progress-empty" },
-        h(ProgressIcon, { name: "room", size: 24 }), h("p", null, t(empty, labels))))
+      : progress && !error && h(EmptyState, { className: "bureau-progress-empty",
+        icon: h(ProgressIcon, { name: "room", size: 24 }), message: t(empty, labels) }))
 }
 
 function ProgressRoom({ room, labels, t, open }: {
@@ -123,7 +124,7 @@ function ProgressRoom({ room, labels, t, open }: {
       steps.map((step, index) => h("span", { key: index, "data-status": step.status }))),
     h("div", { id: contentId, hidden: !expanded }, total > 0
       ? h(ProgressSteps, { steps, current, t })
-      : h("p", { className: "bureau-progress-no-steps" }, t("progressEmpty", { progress: labels.progress }))))
+      : h(EmptyState, { className: "bureau-progress-no-steps", message: t("progressEmpty", { progress: labels.progress }) })))
 }
 
 function ProgressSteps({ steps, current, t }: {

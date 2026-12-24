@@ -4,6 +4,7 @@ import { bureauSections, sectionLabel } from "./bureau-header.js"
 import { type Translate, useRequest } from "./coordinator.js"
 import { coordinatorRequest } from "./coordinator-request.js"
 import { InlineStatus } from "./page-status.js"
+import { button } from "./workbench-controls.js"
 
 const h = React.createElement
 const fields = { coordinator: "labelCoordinator", employee: "labelEmployee", department: "labelDepartment",
@@ -74,9 +75,9 @@ export function SettingsPanel({ current, defaults, edits, setEdits, setLabels, t
           "aria-describedby": `${inputId}-default${error ? ` ${inputId}-error` : ""}`,
           onChange: (event: React.ChangeEvent<HTMLInputElement>) => change(key, event.target.value) }),
         h("span", { id: `${inputId}-default`, className: "bureau-settings-default" }, t("labelDefault", { value: defaults[key] })),
-        draft[key] !== defaults[key] && h("button", { type: "button", className: "bureau-button bureau-settings-reset",
+         draft[key] !== defaults[key] && button(h(RestoreIcon), { size: "icon", ghost: true, className: "bureau-settings-reset",
           disabled: request.busy, title: t("resetLabel", { label: field }), "aria-label": t("resetLabel", { label: field }),
-          onClick: () => { change(key, defaults[key]); inputRefs.current[key]?.focus() } }, h(RestoreIcon)),
+           onClick: () => { change(key, defaults[key]); inputRefs.current[key]?.focus() } }),
         error && h("p", { id: `${inputId}-error`, className: "bureau-settings-field-error", role: "status" }, t(error, { limit: labelLimit })))
     })),
     h("aside", { className: "bureau-settings-preview", "aria-labelledby": `${id}-preview`, "aria-live": "polite" },
@@ -90,9 +91,9 @@ export function SettingsPanel({ current, defaults, edits, setEdits, setLabels, t
         draft.report,
       ].map((text, index) => h("li", { key: index }, text))))),
   h("div", { className: "bureau-settings-actions" },
-    h("button", { type: "button", className: "bureau-button", "aria-disabled": request.busy || undefined,
-      onClick: () => { if (!request.busy) save({}, "labelsRestored") } }, t("reset")),
-    h("button", { type: "submit", className: "bureau-button bureau-button-primary", "aria-disabled": request.busy || undefined }, t("save"))),
+     button(t("reset"), { "aria-disabled": request.busy || undefined,
+       onClick: () => { if (!request.busy) save({}, "labelsRestored") } }),
+     button(t("save"), { type: "submit", variant: "primary", "aria-disabled": request.busy || undefined })),
   request.error && h("p", { className: "bureau-settings-error", role: "alert" }, request.error),
   h(InlineStatus, { message: feedback ? t(feedback) : undefined }))
 }
