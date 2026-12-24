@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest"
+import type { RoomMessage } from "../src/shared/rooms.js"
+import { groupRoomMessages, previewRoomWake, splitRoomMentions } from "../src/client/room-message-view.js"
+
+const message = (id: string, createdAt: number): RoomMessage => ({
+  id, seq: Number(id), createdAt, senderKind: "user", kind: "text", content: id, mentions: [],
+})
+
+describe("room message timeline", () => {
+  it("groups messages by local calendar day, including across a month boundary", () => {
+    const now = new Date(2026, 11, 1, 0, 1)
+    const messages = [message("1", +new Date(2026, 10, 29, 23, 59)),
+      message("2", +new Date(2026, 10, 30, 0, 1)), message("3", +new Date(2026, 10, 30, 23, 59)),
+      message("4", +now)]
+    expect(groupRoomMessages(messages, "en-US", now).map(({ day, date, messages }) => [day, date, messages.map(({ id }) => id)])).toEqual([
+      ["date", "Nov 29, 2026", ["1"]], ["yesterday", undefined, ["2", "3"]], ["today", undefined, ["4"]],
+    ])
+    expect(groupRoomMessages(messages, "zh-CN", now)[0]?.date).toBe("2026年11月29日")
+  })
+
+  it("highlights whole names, including spaces and localized punctuation, without matching email or name prefixes", () => {
+    expect(splitRoomMentions("@安，@Ann Marie! mail@Ann @Anna", ["安", "Ann", "Ann Marie"]))
+      .toEqual([
+        { text: "@安", mention: true }, { text: "，", mention: false },
+        { text: "@Ann Marie", mention: true }, { text: "! mail@Ann @Anna", mention: false },
+      ])
+  })
+
+  it("previews the same targets as room delivery, separating disabled members and avoiding guesses when the directory failed", () => {
+    const room = { archived: false, participantIds: ["lin", "zhou"] }
+    const employees = [{ id: "lin", disabled: false }, { id: "zhou", disabled: true }]
+    expect(previewRoomWake(room, [], undefined)).toEqual({ targets: ["coordinator"], disabled: [] })
+    expect(previewRoomWake(room, ["zhou"], employees)).toEqual({ targets: [], disabled: ["zhou"] })
+    expect(previewRoomWake(room, ["lin", "zhou", "coordinator", "lin"], employees))
+      .toEqual({ targets: ["lin", "coordinator"], disabled: ["zhou"] })
+    expect(previewRoomWake(room, ["lin"], undefined)).toBeUndefined()
+  })
+})

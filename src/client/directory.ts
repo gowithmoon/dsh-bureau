@@ -30,7 +30,7 @@ const errors = new Set<string>(["invalid_input", "invalid_name", "unknown_employ
   "storage_invalid", "directory_unavailable"])
 class DirectoryError extends Error {}
 
-async function request(lang: Language, signal: AbortSignal, command?: DirectoryCommand): Promise<DirectorySnapshot> {
+export async function directoryRequest(lang: Language, signal: AbortSignal, command?: DirectoryCommand): Promise<DirectorySnapshot> {
   const url = new URL(`api/${directoryPath}`, document.baseURI)
   url.searchParams.set("lang", lang)
   const response = await fetch(url, { credentials: "same-origin", cache: "no-store", signal,
@@ -70,7 +70,7 @@ function useDirectory(lang: Language) {
         const controller = new AbortController()
         readRequest.current = controller
         try {
-          const next = await request(lang, AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]))
+          const next = await directoryRequest(lang, AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]))
           if (!stopped && !controller.signal.aborted) {
             lastSnapshot.current = next
             setSnapshot(next)
@@ -99,7 +99,7 @@ function useDirectory(lang: Language) {
     setSaved(undefined)
     setWriteError(undefined)
     try {
-      const next = await request(lang, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]), command)
+      const next = await directoryRequest(lang, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]), command)
       if (controller.signal.aborted) return false
       lastSnapshot.current = next
       setSnapshot(next)
