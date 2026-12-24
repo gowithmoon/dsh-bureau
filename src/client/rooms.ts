@@ -106,7 +106,8 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const focusArchiveControl = React.useRef(false)
   const [title, setTitle] = React.useState("")
   const [failure, setFailure] = React.useState<"load" | "save" | { message: RoomOwnerOpenError; retry: () => void }>()
-  const [busy, setBusy] = React.useState(false)
+  const [operation, setOperation] = React.useState<"open" | "save">()
+  const busy = operation !== undefined
   const [revision, reload] = React.useReducer((x: number) => x + 1, 0)
   const pending = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => pending.current?.abort(), [])
@@ -124,24 +125,25 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     const control = confirmingArchive && !detail?.room.archived ? archiveCancel : archiveAction
     control.current?.focus()
   }, [confirmingArchive, busy, detail?.room.archived])
-  async function run(task: (signal: AbortSignal) => Promise<RoomOwnerOpenError | void>) {
+  async function run(kind: "open" | "save", task: (signal: AbortSignal) => Promise<RoomOwnerOpenError | void>) {
     if (pending.current) return
     const controller = new AbortController()
-    pending.current = controller; setBusy(true); setFailure(undefined)
+    pending.current = controller; setOperation(kind)
+    if (kind === "save") setFailure(undefined)
     try {
       const message = await task(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
-      if (message && !controller.signal.aborted) setFailure({ message, retry: () => void run(task) })
+      if (!controller.signal.aborted) setFailure(message ? { message, retry: () => void run("open", task) } : undefined)
     }
     catch { if (!controller.signal.aborted) setFailure("save") }
-    finally { pending.current = null; if (!controller.signal.aborted) setBusy(false) }
+    finally { pending.current = null; if (!controller.signal.aborted) setOperation(undefined) }
   }
-  const retry = typeof failure === "object" ? failure.retry : failure === "load" ? reload : undefined
-  const error = failure && h("p", { role: "alert" }, t(typeof failure === "object" ? failure.message : "failed"),
-    retry && " ", retry && h("button", { type: "button", onClick: retry, disabled: busy }, t("retry")))
+  const ownerFailure = typeof failure === "object" ? failure : undefined
+  const error = typeof failure === "string" && h("p", { role: "alert" }, t("failed"),
+    failure === "load" && h("button", { type: "button", onClick: reload, disabled: busy }, t("retry")))
   if (!detail) return error || h("p", { role: "status" }, t("roomsLoading"))
   const { room, participants } = detail
   const owner = snapshot.conversations.find(item => item.sessionId === room.ownerSessionId)
-  const mutate = (action: RoomAction) => void run(async signal => {
+  const mutate = (action: RoomAction) => void run("save", async signal => {
     const updated = await request<Room>(signal, { action })
     if (signal.aborted) return
     if (action.action !== "rename") focusArchiveControl.current = true
@@ -170,7 +172,11 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     h("dl", null, h("dt", null, t("roomWorkspace")), h("dd", null, room.workspacePath),
       h("dt", null, t("roomOwner", { coordinator: labels.coordinator })), h("dd", null,
         h("button", { type: "button", disabled: busy, title: room.ownerSessionId,
-          onClick: () => void run(openRoomOwner(room.ownerSessionId, open)) }, owner?.title || t("roomOpenOwner")))),
+          onClick: () => void run("open", openRoomOwner(room.ownerSessionId, open)) }, owner?.title || t("roomOpenOwner")),
+        operation === "open" && h("p", { role: "status" }, t("roomOwnerOpening")),
+        ownerFailure && h("div", null,
+          operation !== "open" && h("span", { role: "alert" }, t(ownerFailure.message), " "),
+          h("button", { type: "button", "aria-disabled": busy, onClick: ownerFailure.retry }, t("retry"))))),
     h("h4", null, t("roomParticipants")), participants.length
       ? h("ul", null, participants.map(item => h("li", { key: item.id }, [item.name, item.title, ...item.departments].filter(Boolean).join(" · "))))
       : h("p", null, t("roomNoParticipants")),
