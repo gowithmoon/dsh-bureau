@@ -31,6 +31,7 @@ export function createDirectory(deps: Dependencies) {
     if (key !== record.id) throw new StorageError("storage_invalid")
     return [key, record]
   }))
+  const readRecords = () => ({ employees: records(people.entries()), departments: records(groups.entries()) })
   async function catalog(): Promise<CapabilityDirectory> {
     const load = async (source: Dependencies["skills"]) => {
       try { return [...new Set(await source.list())] } catch { return undefined }
@@ -45,8 +46,7 @@ export function createDirectory(deps: Dependencies) {
     for (const record of builtinDepartments(lang, Date.now())) if (!current.has(record.id)) await groups.put(record.id, record)
   }
   async function open(lang: Language) {
-    const employees = records(people.entries())
-    const departments = records(groups.entries())
+    const { employees, departments } = readRecords()
     let seed = await prefs.read()
     if (!seed.departmentSeedVersion) {
       // Persist the choice before the first seed write so a partial bootstrap can resume in the same language.
@@ -76,6 +76,7 @@ export function createDirectory(deps: Dependencies) {
     }
   }
   return {
+    async validateStorage() { readRecords(); await prefs.read() },
     withEmployeeRecords: run,
     setEmployees: (raw: unknown, lang: Language = "en") => run(async () => {
       if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) return fail()

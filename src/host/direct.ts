@@ -31,6 +31,15 @@ export async function removeDirectBinding(storage: Dependencies["storage"], empl
   await memberHistory(await storage()).put(binding.sessionId, true)
   await store.update(list => list.filter(row => row.employeeId !== employeeId))
 }
+export async function pruneDirectBindings(storage: BureauStorage, exists: (id: string) => boolean) {
+  const store = directBindings(async () => storage)
+  const orphaned = (await store.read()).filter(binding => !exists(binding.employeeId))
+  if (!orphaned.length) return
+  const former = memberHistory(storage)
+  for (const binding of orphaned) await former.put(binding.sessionId, true)
+  const removed = new Set(orphaned.map(binding => binding.sessionId))
+  await store.update(list => list.filter(binding => !removed.has(binding.sessionId)))
+}
 export function createDirect(deps: Dependencies) {
   const store = directBindings(deps.storage)
   const run = serialQueue()

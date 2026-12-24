@@ -1,6 +1,6 @@
 import { basename } from "node:path"
 import type { BureauStorage } from "./bureau-storage.js"
-import { createVersionedStore } from "./storage.js"
+import { createVersionedStore, StorageError } from "./storage.js"
 import { defaultLabels, labelKeys, labelLimit, type CoordinatorBinding, type Labels, type Workspace } from "../shared/coordinator.js"
 
 export class CoordinatorError extends Error {
@@ -36,7 +36,7 @@ export function decodeBindings(value: unknown): CoordinatorBinding[] {
   if (!Array.isArray(value) || value.some(item => !item || item.kind !== "coordinator" ||
     typeof item.sessionId !== "string" || !item.sessionId || typeof item.preset !== "string" || !item.preset ||
     !Number.isSafeInteger(item.createdAt) || typeof item.workspace?.path !== "string" ||
-    typeof item.workspace?.name !== "string")) throw new TypeError("Invalid coordinator bindings")
+    typeof item.workspace?.name !== "string")) throw new StorageError("storage_invalid")
   return value
 }
 
@@ -51,7 +51,9 @@ export function coordinatorLabels(storage: () => Promise<BureauStorage>) {
   const state = async () => (await storage()).state("labels")
   return createVersionedStore<Partial<Labels>>({
     get: async () => (await state()).get(), set: async value => (await state()).set(value),
-  }, { version: 1, initial: () => ({}), decode: decodeLabels })
+  }, { version: 1, initial: () => ({}), decode(value) {
+    try { return decodeLabels(value) } catch { throw new StorageError("storage_invalid") }
+  } })
 }
 
 export function createCoordinator(caps: Capabilities) {

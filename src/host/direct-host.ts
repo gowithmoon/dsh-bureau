@@ -92,13 +92,25 @@ export function installDirect(host: Pick<DirectContext, "inject">, storage: () =
         await member.attach(result.agent, employeeId)
       },
     })
-    ctx.effect(() => { remove = direct.removeEmployee; return () => { remove = undefined } }, "bureau: direct session lifecycle")
-    ctx.on("agent/created", async ({ agent }) => {
+    let live = true
+    const disposed = new WeakSet<MemberAgent>()
+    async function attach(agent: MemberAgent) {
       const employeeId = await direct.employeeFor(agent.id)
-      if (employeeId) await member.attach(agent, employeeId)
+      if (employeeId && live && !disposed.has(agent)) {
+        const release = await member.attach(agent, employeeId)
+        if (!live || disposed.has(agent)) release()
+      }
       return undefined
-    })
-    ctx.on("agent/disposed", ({ agent }) => { member.detach(agent) })
+    }
+    ctx.on("agent/created", ({ agent }) => attach(agent))
+    ctx.on("agent/disposed", ({ agent }) => { disposed.add(agent); member.detach(agent) })
+    ctx.effect(() => {
+      remove = direct.removeEmployee
+      void Promise.all(ctx.agents.list().map(attach)).catch(error => {
+        if (live) console.error("Bureau could not restore direct session scopes", error)
+      })
+      return () => { live = false; remove = undefined }
+    }, "bureau: direct session lifecycle")
     ctx.inject(["webServer"], web => {
       web.effect(() => web.webServer.register({
         kind: "exact", path: `/${directPath}`, auth: "required",

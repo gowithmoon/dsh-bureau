@@ -21,7 +21,7 @@ interface CoordinatorContext {
   on(event: "agent/created", callback: (event: { agent: Agent }) => Promise<undefined>): unknown
   on(event: "agent/disposed", callback: (event: { agent: Agent }) => void): unknown
   inject(deps: string[], callback: (ctx: CoordinatorContext) => void): unknown
-  agents: { get(id: string): Agent | undefined }
+  agents: { get(id: string): Agent | undefined; list(): readonly Agent[] }
   sessionController: {
     create(input: { workspaceId: string; sessionId: string }): Promise<{ sessionId: string; agentPreset?: string }>
     resolveAgent(id: string): Promise<Agent>
@@ -79,10 +79,12 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
       },
     })
     const register = new Map<Agent, () => void>()
+    const disposed = new WeakSet<Agent>()
+    let live = true
     async function install(agent: Agent) {
       if (!pending.has(agent.id) && !await facade.binding(agent.id)) return
       prompt ??= await facade.persona()
-      if (register.has(agent)) return
+      if (!live || disposed.has(agent) || register.has(agent)) return
       const undoPrompt = agent.ctx.systemPrompt.section({
         name: "bureau_coordinator", order: 500, text: () => prompt, interpolate: false,
       })
@@ -98,8 +100,13 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
     }
     // Serial lifecycle covers creation, native sidebar resume and host auto-resume.
     ctx.on("agent/created", async ({ agent }) => { await install(agent); return undefined })
-    ctx.on("agent/disposed", ({ agent }) => { register.delete(agent) })
-    ctx.effect(() => () => { for (const dispose of register.values()) dispose(); register.clear() }, "bureau: coordinator scope cleanup")
+    ctx.on("agent/disposed", ({ agent }) => { disposed.add(agent); register.get(agent)?.(); register.delete(agent) })
+    ctx.effect(() => {
+      void Promise.all(ctx.agents.list().map(install)).catch(error => {
+        if (live) console.error("Bureau could not restore coordinator scopes", error)
+      })
+      return () => { live = false; for (const dispose of register.values()) dispose(); register.clear() }
+    }, "bureau: coordinator scope lifecycle")
 
     ctx.inject(["webServer"], web => {
       web.effect(() => web.webServer.register({
