@@ -61,6 +61,7 @@
     "messagesOlder": "Load older messages",
     "message_user": "User",
     "message_system": "System",
+    "message_error": "Error",
     "messageDeleted": "deleted",
     "messageDraft": "Message",
     "messageSend": "Send",

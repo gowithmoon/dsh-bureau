@@ -27,6 +27,7 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
       async onEmployeeDelete(id) { await rooms.removeEmployee(id); await beforeEmployeeDelete?.() } })
     const rooms = createRooms({ storage, directory, messages: messages ??= openRoomMessages(join(temp, "messages.db")),
       isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake,
+      isDirect: async id => id === "direct-a",
       workspaces: async () => [{ path: "/registered", name: "Registered" }],
     })
     return createBureau({ storage: { ready: async () => true } }, {
@@ -39,6 +40,95 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
   }
   return { open, close, storage, sql }
 }
+
+it("reports a task turn failure with only a safe reason and wakes the owning coordinator", async () => {
+  const wake = vi.fn().mockResolvedValue(undefined)
+  const bureau = fixture(undefined, wake).open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  await rooms.bindRoomSession(room.id, member!.id, "task-a")
+  await bureau.handleTurnEnd("task-a", { turn: 1, reason: { kind: "error", error: {
+    code: "RATE_LIMIT", message: "PRIVATE_PROMPT sk-test-credential\n    at privateStack:1",
+  } } })
+  const { messages } = await rooms.readRoom("coordinator-a", room.id, {})
+  expect(messages).toMatchObject([{ kind: "error", senderKind: "system", content: "Lin：模型请求过于频繁。" }])
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
+  expect(wake).toHaveBeenCalledWith(expect.objectContaining({ target: "coordinator", reason: "error", room }))
+})
+
+it("coalesces unread failures per member and never replays a seen turn after the owner reads or the store reopens", async () => {
+  const wake = vi.fn().mockResolvedValue(undefined)
+  const { open, close } = fixture(undefined, wake)
+  let bureau = open()
+  let rooms = await bureau.rooms()
+  const { changedEmployees: [lin, sam] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }, { name: "Sam" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [lin!.id, sam!.id] })
+  await rooms.bindRoomSession(room.id, lin!.id, "task-a")
+  await rooms.bindRoomSession(room.id, sam!.id, "task-b")
+  const fail = (sessionId: string, turn: number) => bureau.handleTurnEnd(sessionId, { turn, reason: { kind: "error", error: { code: "TIMEOUT" } } })
+  await Promise.all([fail("task-a", 1), fail("task-a", 1), fail("task-a", 2), fail("task-b", 1)])
+  expect((await rooms.readMessages(room.id, {})).messages.map(message => message.content)).toEqual([
+    "Lin：模型请求超时。", "Sam：模型请求超时。",
+  ])
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2))
+  expect((await rooms.readRoom("coordinator-a", room.id, {})).messages).toHaveLength(2)
+  close()
+  bureau = open()
+  rooms = await bureau.rooms()
+  await fail("task-a", 1)
+  await fail("task-a", 2)
+  await fail("task-a", 3)
+  expect((await rooms.readRoom("coordinator-a", room.id, {})).messages).toMatchObject([{ seq: 3, content: "Lin：模型请求超时。" }])
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(3))
+})
+
+it("ignores stops, other non-failure endings, non-task failures and failures in archived rooms", async () => {
+  const wake = vi.fn().mockResolvedValue(undefined)
+  const { open, storage } = fixture(undefined, wake)
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  await rooms.bindRoomSession(room.id, member!.id, "task-a")
+  const failure = { kind: "error", error: { code: "UNKNOWN" } }
+  await bureau.handleTurnEnd("task-a", { turn: 1, reason: { kind: "aborted", reason: { kind: "user" } } })
+  await bureau.handleTurnEnd("task-a", { turn: 2, reason: { kind: "aborted", reason: { kind: "disposed" } } })
+  await bureau.handleTurnEnd("task-a", { turn: 3, reason: { kind: "completed" } })
+  await bureau.handleTurnEnd("coordinator-a", { turn: 1, reason: failure })
+  await bureau.handleTurnEnd("direct-a", { turn: 1, reason: failure })
+  await storage.table("rooms", value => value).put(room.id, { ...room, archived: true })
+  await bureau.handleTurnEnd("task-a", { turn: 4, reason: failure })
+  expect((await rooms.readRoom("coordinator-a", room.id, {})).messages).toEqual([])
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(wake).not.toHaveBeenCalled()
+})
+
+it("upgrades v3 message history and retries the same failure when durable wake enqueue rolls back", async () => {
+  const wake = vi.fn().mockResolvedValue(undefined)
+  const { open, close, sql } = fixture(undefined, wake)
+  let bureau = open()
+  let rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  await rooms.bindRoomSession(room.id, member!.id, "task-a")
+  await rooms.sendMessage("coordinator-a", room.id, { content: "Old history" })
+  close()
+  sql("DROP TABLE error_events; PRAGMA user_version = 3")
+  bureau = open()
+  rooms = await bureau.rooms()
+  const fail = () => bureau.handleTurnEnd("task-a", { turn: 1, reason: { kind: "error", error: { code: "PRIVATE_DATA" } } })
+  sql("CREATE TRIGGER refuse_error_wake BEFORE INSERT ON wakes BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END")
+  await expect(fail()).rejects.toThrow("queue unavailable")
+  expect((await rooms.readMessages(room.id, {})).messages).toMatchObject([{ seq: 1, content: "Old history" }])
+  expect(wake).not.toHaveBeenCalled()
+  sql("DROP TRIGGER refuse_error_wake")
+  await fail()
+  expect((await rooms.readMessages(room.id, { afterSeq: 1 })).messages).toMatchObject([
+    { seq: 2, kind: "error", content: "Lin：任务回合异常结束，请在原生会话中查看详情。" },
+  ])
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
+})
 
 it("rejects a send when its durable intent cannot be stored and admits a clean retry", async () => {
   const wake = vi.fn().mockResolvedValue(undefined)

@@ -148,7 +148,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         if (!received) {
           if (agent.status === "running") return
           const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
-          const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息" }[batch.reason]
+          const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]
           const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
           wakes.claim(batch.id)
           agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
@@ -185,7 +185,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
     // The turn boundary itself may precede driver quiescence; idle is the final gate.
-    ctx.on("session/event", (session, event) => { if (event.type === "turn/end") recoverSoon(session.header.id) })
+    ctx.on("session/event", (session, event) => {
+      if (event.type !== "turn/end" || !live) return
+      const sessionId = session.header.id
+      void bureau.handleTurnEnd(sessionId, event.data)
+        .catch(() => { if (live) console.error("Bureau could not record task turn failure", { sessionId }) })
+        .finally(() => recoverSoon(sessionId))
+    })
     ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") recoverSoon(agent.id) })
     ctx.effect(() => {
       void bureau.rooms().then(rooms => rooms.pruneTaskSessions()).then(() => Promise.all(ctx.agents.list().map(attach)))

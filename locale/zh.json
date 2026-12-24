@@ -61,6 +61,7 @@
     "messagesOlder": "加载更早的消息",
     "message_user": "用户",
     "message_system": "系统",
+    "message_error": "出错",
     "messageDeleted": "已删除",
     "messageDraft": "消息内容",
     "messageSend": "发送",

@@ -22,5 +22,11 @@ export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, 
     attachMember: modules?.attachMember ?? unavailable,
     directory: modules?.directory ?? unavailable,
     rooms: modules?.rooms ?? unavailable,
+    async handleTurnEnd(sessionId: string, payload: unknown) {
+      const event = payload as { turn?: unknown; reason?: { kind?: unknown; error?: { code?: unknown } } } | null | undefined
+      if (event?.reason?.kind !== "error" || typeof event.turn !== "number" || !Number.isSafeInteger(event.turn) || event.turn < 0) return
+      const rooms = await (modules?.rooms ?? unavailable)()
+      await rooms.notifyTaskTurnFailure(sessionId, event.turn, event.reason.error?.code)
+    },
   }
 }

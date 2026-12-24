@@ -13,6 +13,7 @@ export const roomActivityStyles = `
   .bureau-message-text {white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 12px}
   .bureau-message-list {list-style:none;padding:0}
   .bureau-message-list time {margin-inline-start:.6em;font-size:.875em}
+  .bureau-message-error {border-inline-start:3px solid currentColor;padding-inline-start:.65em}
   .bureau-compose textarea {display:block;width:100%;box-sizing:border-box;margin-block:6px;resize:vertical}
   .bureau-mentions {display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin-block:.4rem}
 `
@@ -184,9 +185,12 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     failed && h("p", { role: "alert" }, t("failed"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
     !failed && !history && h("p", { role: "status" }, t("messagesLoading")),
     history?.older && h("button", { type: "button", disabled: olderLoading, onClick: () => void loadOlder() }, t("messagesOlder")),
-    history && (history.messages.length ? h("ol", { className: "bureau-message-list" }, history.messages.map(message => h("li", { key: message.id },
+    history && (history.messages.length ? h("ol", { className: "bureau-message-list" }, history.messages.map(message => h("li", {
+      key: message.id, className: message.kind === "error" ? "bureau-message-error" : undefined,
+    },
       h("strong", null, author(message)), message.senderDeleted && ` (${t("messageDeleted")})`,
       message.kind === "report" && ` · ${labels.report}`,
+      message.kind === "error" && h("strong", null, ` · ${t("message_error")}`),
       h("time", { dateTime: new Date(message.createdAt).toISOString() }, date.format(message.createdAt)),
       h("p", { className: "bureau-message-text" }, message.content)))) : h("p", null, t("messagesEmpty"))),
     wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, t(`message_${code}`, {

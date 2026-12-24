@@ -40,7 +40,7 @@ function integer(value: unknown, fallback: number, min: number, max: number) {
 }
 interface MessageInput { content?: unknown; mentions?: unknown; kind?: unknown }
 export type RoomWake = {
-  room: Room; target: string; reason: "mention" | "report" | "user"
+  room: Room; target: string; reason: "mention" | "report" | "user" | "error"
   author: Pick<RoomMessage, "senderKind" | "senderName">
 }
 export type { WakeWarning } from "../shared/rooms.js"
@@ -236,6 +236,29 @@ export function createRooms(deps: Dependencies) {
     })
     return saved
   }
+  const taskErrorText = {
+    rate_limit: "模型请求过于频繁。",
+    model_auth: "模型服务认证失败。",
+    model_quota: "模型服务配额不足。",
+    model_connection: "无法连接模型服务。",
+    model_timeout: "模型请求超时。",
+    model_server: "模型服务出错。",
+    turn_failed: "任务回合异常结束，请在原生会话中查看详情。",
+    session_unavailable: "无法打开成员的任务会话。",
+  } as const
+  function saveTaskError(roomId: string, employeeId: string, reason: keyof typeof taskErrorText, eventId?: string) {
+    const room = table.get(roomId)
+    const employee = employees.get(employeeId)
+    if (room?.id !== roomId || room.archived || employee?.id !== employeeId || !room.participantIds.includes(employeeId)) return
+    const request: RoomWake = { room, target: "coordinator", reason: "error", author: { senderKind: "system", senderName: employee.name } }
+    const ownerReadSeq = cursors.get(cursorKey(roomId, room.ownerSessionId))?.lastReadSeq ?? 0
+    const saved = deps.messages.appendError(roomId, employeeId, ownerReadSeq, eventId, {
+      senderKind: "system", mentions: [], content: `${employee.name}：${taskErrorText[reason]}`,
+    }, deps.wake ? [request] : [])
+    if (!saved) return
+    deps.onChange?.(roomId)
+    return { saved, requests: [request] }
+  }
   async function notify({ saved, requests }: ReturnType<typeof post>) {
     const notified: string[] = []
     const warnings: { target: string; code: WakeWarning }[] = []
@@ -256,6 +279,25 @@ export function createRooms(deps: Dependencies) {
     clearWakeWarning(roomId: string, target: string) {
       if (deps.messages.wakes.clearWarning(roomId, target)) deps.onChange?.(roomId)
     },
+    notifyTaskError: (roomId: string, employeeId: string, reason: "session_unavailable") =>
+      membership(async () => saveTaskError(roomId, employeeId, reason)).then(result => result && scheduleDelivery(result)),
+    notifyTaskTurnFailure: (sessionId: string, turn: number, code: unknown) => membership(async () => {
+      const binding = await verifiedTask(sessions.get(sessionId))
+      if (binding?.sessionId !== sessionId) return
+      const reason = (() => {
+        // Provider messages (and even unknown codes) may contain arbitrary sensitive material.
+        switch (code) {
+          case "RATE_LIMIT": return "rate_limit"
+          case "AUTH": case "MISSING_CREDENTIAL": return "model_auth"
+          case "QUOTA": case "ACCOUNT_QUOTA": return "model_quota"
+          case "TRANSPORT": case "STREAM_CLOSED": return "model_connection"
+          case "TIMEOUT": return "model_timeout"
+          case "SERVER": return "model_server"
+          default: return "turn_failed"
+        }
+      })()
+      return saveTaskError(binding.roomId, binding.employeeId, reason, JSON.stringify([sessionId, turn]))
+    }).then(result => result && scheduleDelivery(result)),
     async recoverWake(roomId: string, target: string) {
       const batch = deps.messages.wakes.next(roomId, target)
       if (batch) await deliver({ room: find(roomId), target, reason: batch.reason,
