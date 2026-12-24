@@ -30,6 +30,8 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
       // JSON escaping can expand each input character to six bytes.
       const body = await readJson(req, 200_000) as { action?: unknown; roomId?: unknown; title?: unknown; content?: unknown; mentions?: unknown } | null
       if (body?.action === "send") return send(201, await rooms.queueUserMessage(body.roomId, { content: body.content, mentions: body.mentions }))
+      if (body?.action === "archive") return send(200, await rooms.archive(body.roomId))
+      if (body?.action === "restore") return send(200, await rooms.restore(body.roomId))
       if (body?.action !== "rename") return send(400, { code: "invalid_input" })
       return send(200, await rooms.rename(body.roomId, body.title))
     } catch (error) {

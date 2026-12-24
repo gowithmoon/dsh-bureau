@@ -88,7 +88,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     }
     element.addEventListener("beforeinput", capture)
     return () => element.removeEventListener("beforeinput", capture)
-  }, [room.archived])
+  }, [])
   const nextCaret = React.useRef<number | undefined>(undefined)
   React.useLayoutEffect(() => {
     if (nextCaret.current === undefined) return
@@ -146,7 +146,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
 
   async function send(event: React.FormEvent) {
     event.preventDefault()
-    if (pendingSend.current || !draft.text.trim()) return
+    if (room.archived || pendingSend.current || !draft.text.trim()) return
     const controller = new AbortController()
     pendingSend.current = controller; setSending(true); setSendFailed(false)
     try {
@@ -192,8 +192,9 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, t(`message_${code}`, {
       target: targets.find(item => item.id === target)?.name ?? target,
     }))),
-    !room.archived && h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
-      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending,
+    h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
+      room.archived && h("p", null, t("roomArchiveReadOnly", { room: labels.room })),
+      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending || room.archived,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
           const edit = currentEdit.current
           currentEdit.current = undefined
@@ -205,9 +206,9 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
         },
         onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => { if (event.key === "Escape") setCaret(undefined) },
       })),
-      !!options.length && h("ul", { className: "bureau-mentions", "aria-label": t("messageMention") }, options.map(item => h("li", { key: item.id },
+      !room.archived && !!options.length && h("ul", { className: "bureau-mentions", "aria-label": t("messageMention") }, options.map(item => h("li", { key: item.id },
         h("button", { type: "button", disabled: sending, onClick: () => insertMention(item.id, item.name) },
           `@${item.name}`, [item.title, ...item.departments].filter(Boolean).map(value => ` · ${value}`).join(""))))),
-      h("button", { type: "submit", disabled: sending || !draft.text.trim() }, t("messageSend")),
-      sendFailed && h("p", { role: "alert" }, t("messageSendFailed"))))
+      h("button", { type: "submit", disabled: sending || room.archived || !draft.text.trim() }, t("messageSend")),
+      !room.archived && sendFailed && h("p", { role: "alert" }, t("messageSendFailed"))))
 }

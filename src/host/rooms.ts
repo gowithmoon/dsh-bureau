@@ -215,6 +215,7 @@ export function createRooms(deps: Dependencies) {
     return { saved, requests }
   }
   async function deliver(request: RoomWake): Promise<WakeWarning | "skipped" | undefined> {
+    if (!await prepareWake(request.room.id, request.target, () => true)) return "skipped"
     let result
     try { result = await deps.wake?.(request) } catch { result = "wake_failed" as const }
     if (result && result !== "skipped" && await canDispatch(request.room.id, request.target === "coordinator" ? undefined : request.target)) {
@@ -222,12 +223,20 @@ export function createRooms(deps: Dependencies) {
     }
     return result
   }
-  const canDispatch = (roomId: string, employeeId?: string) => membership(async () => {
+  function dispatchAllowed(roomId: string, employeeId?: string) {
     const room = table.get(roomId)
     if (room?.id !== roomId || room.archived) return false
     if (employeeId === undefined) return true
     const employee = employees.get(employeeId)
     return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
+  }
+  const canDispatch = (roomId: string, employeeId?: string) => membership(async () => dispatchAllowed(roomId, employeeId))
+  const prepareWake = <T>(roomId: string, target: string, handoff: () => T) => membership(async () => {
+    if (!dispatchAllowed(roomId, target === "coordinator" ? undefined : target)) {
+      deps.messages.wakes.cancel(roomId, target)
+      return
+    }
+    return handoff()
   })
   function scheduleDelivery({ saved, requests }: ReturnType<typeof post>) {
     if (deps.wake && requests.length) setImmediate(() => {
@@ -250,7 +259,17 @@ export function createRooms(deps: Dependencies) {
     }
     return { ...saved, notified, ...(warnings.length && { warnings }) }
   }
+  const setArchived = (roomId: unknown, archived: boolean) => run(async () => {
+    const room = find(roomId)
+    if (room.archived === archived) return room
+    const next = { ...room, archived, updatedAt: Date.now() }
+    await table.put(room.id, next)
+    deps.onChange?.(room.id)
+    return next
+  })
   return {
+    archive: (roomId: unknown) => setArchived(roomId, true),
+    restore: (roomId: unknown) => setArchived(roomId, false),
     wakes: deps.messages.wakes,
     wasMember: (id: string) => memberHistory(deps.storage).get(id) === true,
     clearWakeWarning(roomId: string, target: string) {
@@ -270,6 +289,8 @@ export function createRooms(deps: Dependencies) {
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
     canDispatch,
+    // Keep the synchronous native handoff inside the archive state check.
+    dispatchWake: prepareWake<"deferred" | "sent">,
     pruneTaskSessions: () => membership(async () => {
       for (const binding of taskRecords()) {
         const room = table.get(binding.roomId)
@@ -353,8 +374,8 @@ export function createRooms(deps: Dependencies) {
       deps.onChange?.(room.id)
       return next
     }),
-    list: (options: { includeArchived?: boolean } = {}) => run(async () => records()
-      .filter(room => options.includeArchived || !room.archived)
+    list: (options: { includeArchived?: boolean; archivedOnly?: boolean } = {}) => run(async () => records()
+      .filter(room => options.archivedOnly ? room.archived : options.includeArchived || !room.archived)
       .map(room => ({ ...room, lastMessageAt: deps.messages.latestAt(room.id) }))
       .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt) || a.id.localeCompare(b.id))),
     details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId))),

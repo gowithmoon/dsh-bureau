@@ -253,6 +253,33 @@ it("merges three busy mentions and lets the next turn read every unread message"
   expect((await rooms.readRoom(id, room.id, {})).messages.map(m => m.content)).toEqual(["one", "two", "three"])
 })
 
+it("does not wake an archived task after restart, and a new mention wakes the restored task", async () => {
+  const { rooms, room, employeeId, agents, create, owner, restart } = await fixture()
+  const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
+  await ping("initial")
+  const id = create.mock.calls[0]![0].sessionId
+  const { agent } = agents.get(id)!
+  agent.status = "running"
+  await ping("pending before archive")
+  await rooms.archive(room.id)
+  expect(agent.status).toBe("running")
+  const reopened = restart()
+  await expect(reopened.sendMessage(owner.agent.id, room.id, { content: "no wake", mentions: [employeeId] }))
+    .rejects.toMatchObject({ code: "room_archived" })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(agent.followup).toHaveBeenCalledTimes(1)
+  expect((await reopened.details(room.id)).room.archived).toBe(true)
+  expect((await reopened.readRoom(id, room.id, {})).messages.map(item => item.content)).toEqual(["initial", "pending before archive"])
+  agent.status = "idle"
+  await reopened.restore(room.id)
+  await reopened.recoverWake(room.id, employeeId)
+  expect(agent.followup).toHaveBeenCalledTimes(1)
+  await reopened.postUserMessage(room.id, { content: "new mention", mentions: [employeeId] })
+  expect(agent.followup).toHaveBeenCalledTimes(2)
+  expect(create).toHaveBeenCalledOnce()
+  expect((await reopened.readRoom(id, room.id, {})).messages.map(item => item.content)).toEqual(["new mention"])
+})
+
 it("recovers an unloaded task from its binding without replaying its confirmed wake", async () => {
   const { rooms, room, employeeId, agents, create, resolve, restart } = await fixture()
   const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
