@@ -1,5 +1,6 @@
 export const roomsPath = "/api/bureau/rooms"
 export const roomEventsPath = `${roomsPath}/events`
+export const sessionProgressPath = `${roomsPath}/session-progress`
 export interface Room {
   id: string
   title: string
@@ -23,6 +24,10 @@ export const progressStatuses = ["pending", "running", "done", "blocked", "faile
 export interface ProgressCard {
   roomId: string; updatedAt: number
   steps: { title: string; status: typeof progressStatuses[number]; detail?: string }[]
+}
+export interface SessionProgress {
+  kind: "coordinator" | "task" | "direct" | "unrelated"
+  rooms: { id: string; title: string; progress: ProgressCard | null }[]
 }
 
 export interface RoomMessage {

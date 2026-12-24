@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
+import { progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
 import type { Workspace } from "../shared/coordinator.js"
 import type { BureauStorage } from "./bureau-storage.js"
 import type { createDirectory } from "./directory.js"
@@ -162,11 +162,13 @@ export function createRooms(deps: Dependencies) {
     await sessions.delete(bindingKey(binding))
     deps.onTaskRemoved?.(binding.sessionId)
   }
+  const readProgress = (roomId: string) => progress.get(roomId) ?? null
+  const progressSummary = ({ id, title }: Room): SessionProgress["rooms"][number] => ({ id, title, progress: readProgress(id) })
   function details(room: Room): RoomDetails {
     const people = new Map(employees.entries())
     const names = new Map(departments.entries().map(([id, item]) => [id, item.name]))
     const wakeWarnings = deps.messages.wakes.warnings(room.id)
-    return { room, progress: progress.get(room.id) ?? null, ...(wakeWarnings.length && { wakeWarnings }), participants: room.participantIds.flatMap(id => {
+    return { room, progress: readProgress(room.id), ...(wakeWarnings.length && { wakeWarnings }), participants: room.participantIds.flatMap(id => {
       const employee = people.get(id)
       return employee ? [{ id, name: employee.name, title: employee.title,
         departments: employee.departmentIds.flatMap(key => names.has(key) ? [names.get(key)!] : []) }] : []
@@ -384,6 +386,7 @@ export function createRooms(deps: Dependencies) {
       } else {
         await sessions.put(sessionId, { roomId, employeeId, sessionId })
       }
+      deps.onChange?.(roomId)
     }),
     postUserMessage: (roomId: unknown, input: MessageInput) =>
       run(async () => post(find(roomId), input, { senderKind: "user" })).then(notify),
@@ -446,6 +449,20 @@ export function createRooms(deps: Dependencies) {
       .map(room => ({ ...room, lastMessageAt: deps.messages.latestAt(room.id) }))
       .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt) || a.id.localeCompare(b.id))),
     details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId))),
+    sessionProgress: (sessionId: string): Promise<SessionProgress> => membership(async () => {
+      if (await deps.isCoordinator(sessionId)) {
+        const own = records().filter(room => room.ownerSessionId === sessionId && !room.archived).map(room => {
+          const summary = progressSummary(room)
+          const updated = Math.max(room.updatedAt, summary.progress?.updatedAt ?? 0, deps.messages.latestAt(room.id) ?? 0)
+          return { summary, updated }
+        })
+        own.sort((a, b) => b.updated - a.updated || a.summary.id.localeCompare(b.summary.id))
+        return { kind: "coordinator", rooms: own.map(item => item.summary) }
+      }
+      if (await deps.isDirect?.(sessionId)) return { kind: "direct", rooms: [] }
+      const task = await verifiedTask(taskRecords().find(row => row.sessionId === sessionId))
+      return task ? { kind: "task", rooms: task.archived ? [] : [progressSummary(find(task.roomId))] } : { kind: "unrelated", rooms: [] }
+    }),
     rename: (roomId: unknown, value: unknown) => run(async () => {
       const room = find(roomId)
       assertEditable(room)

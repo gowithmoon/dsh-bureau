@@ -4,12 +4,16 @@ import { roomsPath, type MessagePage, type ProgressCard, type RoomDetails, type 
 import type { Translate } from "./coordinator.js"
 
 const h = React.createElement
-export const roomActivityStyles = `
-  .bureau-progress {margin-block:12px}
+export const progressStyles = `
+  .bureau-progress {margin-block:12px;overflow-wrap:anywhere}
   .bureau-progress summary {cursor:pointer;font-weight:600}
   .bureau-step {display:inline-block;border:1px solid currentColor;border-radius:.5em;padding:0 .4em;font-size:.875em}
   .bureau-step-running {border-style:dashed} .bureau-step-done {opacity:.75}
   .bureau-step-blocked {border-width:2px} .bureau-step-failed {border-width:3px}
+  .bureau-progress-detail {white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 12px}
+`
+export const roomActivityStyles = `
+  ${progressStyles}
   .bureau-message-text {white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 12px}
   .bureau-message-list {list-style:none;padding:0}
   .bureau-message-list time {margin-inline-start:.6em;font-size:.875em}
@@ -22,7 +26,7 @@ export function RoomProgress({ label, t, progress }: { label: string; t: Transla
   return h("details", { className: "bureau-progress", open: true }, h("summary", null, label),
     progress?.steps.length ? h("ol", null, progress.steps.map((step, index) => h("li", { key: index },
       h("strong", null, step.title), " ", h("span", { className: `bureau-step bureau-step-${step.status}` }, t(`progress_${step.status}`)),
-      step.detail && h("p", { className: "bureau-message-text" }, step.detail))))
+       step.detail && h("p", { className: "bureau-progress-detail" }, step.detail))))
       : h("p", null, t("progressEmpty", { progress: label })))
 }
 

@@ -8,7 +8,7 @@ import { installTaskHost } from "./task-host.js"
 import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
-import { roomEventsPath, roomsPath } from "../shared/rooms.js"
+import { roomEventsPath, roomsPath, sessionProgressPath } from "../shared/rooms.js"
 import { createRoomEvents } from "./room-events.js"
 import { openRoomMessages } from "./room-messages.js"
 import { createBureau } from "./bureau.js"
@@ -66,6 +66,7 @@ export function apply(ctx: HostContext): void {
   }, "bureau: versioned storage")
   const member = createMemberAttachment(ctx, storage)
   const bindings = coordinatorBindings(storage)
+  const labels = coordinatorLabels(storage)
   const directs = directBindings(storage)
   let task: ReturnType<typeof installTaskHost> | undefined
   let direct: ReturnType<typeof installDirect>
@@ -135,6 +136,26 @@ export function apply(ctx: HostContext): void {
     web.effect(() => web.webServer.register({
       kind: "exact", path: roomEventsPath, auth: "required", handler: events.handler,
     }), "bureau: room events route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: sessionProgressPath, auth: "required",
+      async handler(req, res, peer) {
+        const send = (status: number, value: unknown) => {
+          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" })
+          res.end(JSON.stringify(value))
+        }
+        if (peer?.principal.kind !== "owner" || req.headers["sec-fetch-site"] === "cross-site") return send(403, { code: "forbidden" })
+        if (req.method !== "GET") { res.setHeader("Allow", "GET"); return send(405, { code: "invalid_input" }) }
+        const sessionId = new URL(req.url ?? "", "http://localhost").searchParams.get("sessionId")
+        if (!sessionId?.trim()) return send(400, { code: "invalid_input" })
+        try {
+          const [progress, names] = await Promise.all([bureau.sessionProgress(sessionId), labels.read()])
+          return send(200, { ...progress, labels: names })
+        } catch (error) {
+          console.error("Bureau session progress request failed", error)
+          return send(503, { code: "operation_failed" })
+        }
+      },
+    }), "bureau: session progress route")
     web.effect(() => web.webServer.register({
       kind: "exact", path: `/${statusPath}`, auth: "required",
       async resource() {

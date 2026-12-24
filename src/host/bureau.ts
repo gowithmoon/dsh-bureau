@@ -34,5 +34,8 @@ export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, 
       const rooms = await (modules?.rooms ?? unavailable)()
       await rooms.notifyTaskTurnFailure(sessionId, event.turn, event.reason.error?.code)
     },
+    async sessionProgress(sessionId: string) {
+      return (await (modules?.rooms ?? unavailable)()).sessionProgress(sessionId)
+    },
   }
 }
