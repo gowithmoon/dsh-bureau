@@ -18,12 +18,20 @@ describe("room message timeline", () => {
     expect(groupRoomMessages(messages, "zh-CN", now)[0]?.date).toBe("2026年11月29日")
   })
 
-  it("highlights whole names, including spaces and localized punctuation, without matching email or name prefixes", () => {
-    expect(splitRoomMentions("@安，@Ann Marie! mail@Ann @Anna", ["安", "Ann", "Ann Marie"]))
-      .toEqual([
-        { text: "@安", mention: true }, { text: "，", mention: false },
-        { text: "@Ann Marie", mention: true }, { text: "! mail@Ann @Anna", mention: false },
-      ])
+  it("only highlights names in the message's stored mentions, with localized punctuation and whole-name boundaries", () => {
+    const content = "@安，@Ann Marie! mail@Ann @Anna"
+    const people = new Map([["an", "安"], ["ann", "Ann"], ["ann-marie", "Ann Marie"]])
+    expect(splitRoomMentions({ content, mentions: [] }, people)).toEqual([{ text: content, mention: false }])
+    expect(splitRoomMentions({ content, mentions: ["an", "ann-marie"] }, people)).toEqual([
+      { text: "@安", mention: true }, { text: "，", mention: false },
+      { text: "@Ann Marie", mention: true }, { text: "! mail@Ann @Anna", mention: false },
+    ])
+    expect(splitRoomMentions({ content: "@Ann Marie and @Ann", mentions: ["ann"] }, people)).toEqual([
+      { text: "@Ann Marie and ", mention: false }, { text: "@Ann", mention: true },
+    ])
+    expect(splitRoomMentions({ content: "@Ann, @Ann", mentions: ["ann"] }, people)).toEqual([
+      { text: "@Ann, @Ann", mention: false },
+    ])
   })
 
   it("previews the same targets as room delivery, separating disabled members and avoiding guesses when the directory failed", () => {

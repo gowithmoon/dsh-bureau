@@ -5,30 +5,9 @@ import { maxMessageChars, roomsPath, type RoomDetails } from "../shared/rooms.js
 import type { Translate } from "./coordinator.js"
 import type { RoomThreadMemory } from "./room-activity.js"
 import { previewRoomWake } from "./room-message-view.js"
-import { sendRoomDraft, type Draft, type SendError } from "./room-send.js"
+import { editRoomDraft, sendRoomDraft, type Draft, type DraftEdit, type SendError } from "./room-send.js"
 
 const h = React.createElement
-interface Edit { text: string; start: number; end: number; kind: string }
-function editDraft(previous: Draft, text: string, edit: Edit | undefined): Draft {
-  if (text === previous.text) return previous
-  if (!edit || edit.text !== previous.text) return { text, mentions: [] }
-  let { start, end } = edit
-  const offset = text.length - previous.text.length
-  if (start === end && edit.kind.startsWith("delete")) {
-    if (edit.kind.endsWith("Backward")) start += offset
-    else end -= offset
-  }
-  if (start < 0 || end > previous.text.length || end + offset < start ||
-    text.slice(0, start) !== previous.text.slice(0, start) || text.slice(end + offset) !== previous.text.slice(end))
-    return { text, mentions: [] }
-  return { text, mentions: previous.mentions.flatMap(mention => {
-    const next = mention.end <= start ? mention
-      : mention.start >= end ? { ...mention, start: mention.start + offset, end: mention.end + offset } : undefined
-    if (!next || (next.start > 0 && !/\s/u.test(text[next.start - 1]!)) ||
-      (next.end < text.length && !/\s/u.test(text[next.end]!))) return []
-    return [next]
-  }) }
-}
 
 export function RoomComposer({ detail, labels, t, language, directory, memory, onSent }: {
   detail: RoomDetails; labels: Labels; t: Translate; language: string; directory?: DirectorySnapshot
@@ -42,7 +21,7 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
   const [sendError, setSendError] = React.useState<SendError>()
   const input = React.useRef<HTMLTextAreaElement>(null)
   const form = React.useRef<HTMLFormElement>(null)
-  const edit = React.useRef<Edit | undefined>(undefined)
+  const edit = React.useRef<DraftEdit | undefined>(undefined)
   const nextCaret = React.useRef<number | undefined>(undefined)
   const pending = React.useRef<AbortController | undefined>(undefined)
   const listId = React.useId()
@@ -95,7 +74,7 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
   function insertMention(id: string, name: string) {
     if (caret === undefined || mentionStart === undefined) return
     const value = `@${name}`
-    const next = editDraft(draft, draft.text.slice(0, mentionStart) + value + " " + draft.text.slice(caret),
+    const next = editRoomDraft(draft, draft.text.slice(0, mentionStart) + value + " " + draft.text.slice(caret),
       { text: draft.text, start: mentionStart, end: caret, kind: "insertText" })
     nextCaret.current = mentionStart + value.length + 1
     updateDraft({ ...next, mentions: [...next.mentions, { id, start: mentionStart, end: mentionStart + value.length }] })
@@ -154,7 +133,7 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
         const element = event.currentTarget
         const change = edit.current
         edit.current = undefined
-        updateDraft(editDraft(draft, element.value, change))
+        updateDraft(editRoomDraft(draft, element.value, change))
         setCaret(element.selectionStart); setHighlight(-1); setSendError(undefined)
       },
       onPointerDown: closeOptions, onBlur: closeOptions, onKeyDown,

@@ -1,13 +1,14 @@
 import * as React from "react"
 import type { Labels, CoordinatorSnapshot } from "../shared/coordinator.js"
 import type { DirectorySnapshot, Language } from "../shared/directory.js"
-import { roomEventsPath, roomsPath, type Room, type RoomDetails, type RoomListItem } from "../shared/rooms.js"
+import { roomsPath, type Room, type RoomDetails, type RoomListItem } from "../shared/rooms.js"
 import { RoomMessages, type RoomThreadMemory } from "./room-activity.js"
 import type { Translate } from "./coordinator.js"
 import { openRoomOwner, type RoomOwnerOpenError } from "./coordinator-request.js"
 import { directoryRequest } from "./directory-request.js"
 import { InlineStatus, PageLoadFailure, PageLoading } from "./page-status.js"
 import { RoomInspector, StepIcon } from "./room-inspector.js"
+import { subscribeRoomUpdates } from "./room-updates.js"
 
 const h = React.createElement
 type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
@@ -29,15 +30,15 @@ interface Props {
   initialRoomId?: string; consumeDestination(): void
   roomId?: string; selectRoom(id: string | undefined): void
   includeArchived: boolean; showArchived(value: boolean): void
+  showThread: boolean; showMobileThread(value: boolean): void
   open(id: string, signal: AbortSignal): Promise<void>
 }
 
 export function RoomPanel(props: Props) {
-  const { labels, t, language, roomId: selected, selectRoom: select, includeArchived, showArchived } = props
+  const { labels, t, language, roomId: selected, selectRoom: select, includeArchived, showArchived, showThread, showMobileThread } = props
   const directory = useRoomDirectory(props.base)
   const [rooms, setRooms] = React.useState<RoomListItem[]>()
   const [announcement, announce] = React.useState<{ action: "archive" | "restore"; title: string }>()
-  const [showThread, showMobileThread] = React.useState(!!props.initialRoomId)
   const activeFilter = React.useRef<HTMLButtonElement>(null)
   const archiveFilter = React.useRef<HTMLButtonElement>(null)
   const list = React.useRef<HTMLUListElement>(null)
@@ -46,15 +47,7 @@ export function RoomPanel(props: Props) {
   const [loading, setLoading] = React.useState(true)
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
   const [activity, changed] = React.useReducer((x: number) => x + 1, 0)
-  React.useEffect(() => {
-    const events = new EventSource(new URL(roomEventsPath, document.baseURI))
-    let polling: ReturnType<typeof setInterval> | undefined
-    const ready = () => { clearInterval(polling); polling = undefined; changed() }
-    events.addEventListener("ready", ready)
-    events.addEventListener("room", changed)
-    events.onerror = () => { polling ??= setInterval(changed, 2000) }
-    return () => { events.close(); clearInterval(polling) }
-  }, [])
+  React.useEffect(() => subscribeRoomUpdates(changed), [])
   React.useEffect(() => {
     const controller = new AbortController()
     void request<RoomListItem[]>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { includeArchived: true })
@@ -136,7 +129,7 @@ export function RoomPanel(props: Props) {
         h("span", { className: "bureau-room-row-step" }, step && h(StepIcon, { status: step.status, label: t(`progress_${step.status}`) }),
           h("span", { title: step?.title }, step?.title ?? t("progressEmpty", labels)))))
       }))),
-    id && h(RoomInfo, { ...props, key: id, id, directory, updateRoom, activity, goBack, showThread, focusThread }))
+    id && h(RoomInfo, { ...props, key: id, id, directory, updateRoom, activity, goBack, focusThread }))
 }
 
 function useRoomDirectory(language: Language) {
@@ -162,7 +155,7 @@ function useRoomDirectory(language: Language) {
 
 function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, language, goBack, showThread, focusThread, threads, directory }: Props & {
   id: string; updateRoom(room: Room, action: RoomAction["action"]): void; activity: number
-  goBack(): void; showThread: boolean; focusThread: React.RefObject<boolean>
+  goBack(): void; focusThread: React.RefObject<boolean>
   directory?: DirectorySnapshot
 }) {
   const [memory] = React.useState(() => {
@@ -184,7 +177,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const [title, setTitle] = React.useState("")
   const [renamed, setRenamed] = React.useState(false)
   const [failure, setFailure] = React.useState<"load" | RoomAction["action"] | { message: RoomOwnerOpenError; retry: () => void }>()
-  const [operation, setOperation] = React.useState<"open" | "save">()
+  const [operation, setOperation] = React.useState<"open" | RoomAction["action"]>()
   const busy = operation !== undefined
   const [revision, reload] = React.useReducer((x: number) => x + 1, 0)
   const pending = React.useRef<AbortController | null>(null)
@@ -213,7 +206,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   React.useEffect(() => {
     if (!showInspector) return
     function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented || !inspectorToggle.current?.getClientRects().length) return
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !inspectorToggle.current?.getClientRects().length) return
       event.preventDefault()
       closeInspector()
     }
@@ -223,7 +216,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   async function run(kind: "open" | RoomAction["action"], task: (signal: AbortSignal) => Promise<RoomOwnerOpenError | void>) {
     if (pending.current) return
     const controller = new AbortController()
-    pending.current = controller; setOperation(kind === "open" ? "open" : "save")
+    pending.current = controller; setOperation(kind)
     if (kind !== "open") setFailure(undefined)
     try {
       const message = await task(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
@@ -297,6 +290,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
         failure === "restore" && h("span", { role: "alert" }, t("failed"))),
       detail && h(RoomMessages, { detail, labels, t, language, activity, visible: showThread, memory, directory })),
     detail && h(RoomInspector, { id: inspectorId, detail, labels, t, language,
-      shown: showInspector, dismiss: closeInspector, busy: busy || editing, mutationFailed: failure === "archive" || failure === "restore",
+       shown: showInspector, dismiss: closeInspector, busy: busy || editing, archivePending: operation === "archive",
+       mutationFailed: failure === "archive" || failure === "restore",
       archive: () => mutate({ action: "archive", roomId: id }), restore }))
 }

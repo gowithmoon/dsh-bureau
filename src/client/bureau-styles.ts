@@ -61,7 +61,7 @@ ${roomWorkbenchStyles}
   padding-inline: 24px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
-.bureau-wordmark { display: flex; flex: none; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 650; }
+.bureau-wordmark { display: flex; flex: none; align-items: center; gap: 8px; margin: 0; font-size: var(--dsw-font-s-14-font-size); font-weight: 650; }
 .bureau-sections { display: flex; align-self: stretch; gap: 2px; min-width: 0; overflow: auto; scrollbar-width: thin; }
 .bureau-section-tab {
   position: relative;
@@ -73,7 +73,7 @@ ${roomWorkbenchStyles}
   background: none;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
@@ -116,7 +116,7 @@ ${bureauFeedbackStyles(".bureau-workbench")}
 .bureau-inline-status:not(:empty) { margin-block-start: 12px; }
 
 .bureau-settings { box-sizing: border-box; max-width: 1080px; padding: 20px 24px 40px; }
-.bureau-settings-title { margin: 0; font-size: 17px; font-weight: 650; }
+.bureau-settings-title { margin: 0; font-size: var(--dsw-font-base-16-font-size); font-weight: 650; }
 .bureau-settings-help { margin: 4px 0 16px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13); }
 .bureau-settings-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 24px; align-items: start; }
 .bureau-settings-labels { border-top: 1px solid var(--dsw-alias-border-l1); }

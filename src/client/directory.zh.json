@@ -106,6 +106,7 @@
   "directInvalidWorkspace": "此工作区已不在 DSH 的登记列表中。",
   "directDisabled": "该{employee}已停用。",
   "directFailed": "DSH 无法打开此会话。",
+  "directRequestFailed": "无法获取{direct}会话，请重试。",
   "roomSessions": "任务会话",
   "taskSessionsLoading": "正在加载任务会话…",
   "taskSessionsDenied": "仅所有者可查看任务会话。",

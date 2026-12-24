@@ -102,14 +102,6 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
   const knownPeople = new Map(directory?.employees.map(person => [person.id, person.name]))
   for (const person of participants) knownPeople.set(person.id, person.name)
   knownPeople.set("coordinator", labels.coordinator)
-  const names = new Set([labels.coordinator, ...participants.map(person => person.name)])
-  for (const message of history?.messages ?? []) {
-    if (message.senderName) names.add(message.senderName)
-    for (const id of message.mentions) {
-      const name = knownPeople.get(id)
-      if (name) names.add(name)
-    }
-  }
   return h(React.Fragment, null,
     h("div", { ref: scrollBox, className: "bureau-room-timeline", role: "region", tabIndex: 0, "aria-label": t("roomMessages"),
       onScroll: (event: React.UIEvent<HTMLDivElement>) => rememberScroll(event.currentTarget) },
@@ -118,15 +110,15 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
       history?.older && h("button", { type: "button", className: "bureau-button bureau-room-older", disabled: olderLoading,
         onClick: () => void loadOlder() }, t("messagesOlder")),
       history && (history.messages.length
-        ? h(MessageTimeline, { messages: history.messages, participants, names: [...names], labels, t, language })
+        ? h(MessageTimeline, { messages: history.messages, participants, peopleNames: knownPeople, labels, t, language })
         : h("p", { className: "bureau-room-messages-empty" }, t("messagesEmpty")))),
     !!wakeWarnings?.length && h("div", { className: "bureau-room-warnings" }, wakeWarnings.map(({ target, code }) =>
       h("p", { key: target, role: "alert" }, t(`message_${code}`, { target: knownPeople.get(target) ?? target })))),
     !room.archived && h(RoomComposer, { detail, labels, t, language, directory, memory, onSent: refresh }))
 }
 
-function MessageTimeline({ messages, participants, names, labels, t, language }: {
-  messages: RoomMessage[]; participants: RoomDetails["participants"]; names: string[]; labels: Labels; t: Translate; language: string
+function MessageTimeline({ messages, participants, peopleNames, labels, t, language }: {
+  messages: RoomMessage[]; participants: RoomDetails["participants"]; peopleNames: ReadonlyMap<string, string>; labels: Labels; t: Translate; language: string
 }) {
   const time = new Intl.DateTimeFormat(language, { timeStyle: "short" })
   const fullTime = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
@@ -140,7 +132,7 @@ function MessageTimeline({ messages, participants, names, labels, t, language }:
       const person = senderEmployeeId && !senderDeleted ? people.get(senderEmployeeId) : undefined
       const name = senderName ?? (coordinator ? labels.coordinator : senderKind === "employee" ? labels.employee : t(`message_${senderKind}`))
       const clock = h("time", { dateTime: new Date(createdAt).toISOString(), title: fullTime.format(createdAt) }, time.format(createdAt))
-      const text = splitRoomMentions(message.content, names).map(({ text, mention }, index) =>
+      const text = splitRoomMentions(message, peopleNames).map(({ text, mention }, index) =>
         mention ? h("mark", { key: index, className: "bureau-room-mention" }, text) : text)
       if (kind === "system") return h("li", { key: message.id, className: "bureau-room-system-message" }, text, " ", clock)
       return h("li", { key: message.id, className: `bureau-room-message bureau-room-message-${kind}` },
