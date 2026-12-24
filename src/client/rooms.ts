@@ -9,6 +9,8 @@ import { directoryRequest } from "./directory-request.js"
 import { InlineStatus, PageLoadFailure, PageLoading } from "./page-status.js"
 import { RoomInspector, StepIcon } from "./room-inspector.js"
 import { subscribeRoomUpdates } from "./room-updates.js"
+import { createRoomEscape } from "./room-escape.js"
+import { RoomEscapeContext } from "./room-escape-context.js"
 
 const h = React.createElement
 type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
@@ -168,6 +170,8 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const [detail, setDetail] = React.useState<RoomDetails>()
   const [editing, edit] = React.useState(false)
   const [showInspector, setInspector] = React.useState(false)
+  const [roomEscape] = React.useState(createRoomEscape)
+  const renameForm = React.useRef<HTMLFormElement>(null)
   const inspectorId = React.useId()
   const inspectorToggle = React.useRef<HTMLButtonElement>(null)
   const backButton = React.useRef<HTMLButtonElement>(null)
@@ -203,16 +207,20 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     setInspector(false)
     inspectorToggle.current?.focus()
   }, [])
+  React.useLayoutEffect(() => roomEscape.register("inspector", () => {
+    if (!showInspector || !inspectorToggle.current?.getClientRects().length) return false
+    closeInspector()
+    return true
+  }), [roomEscape, showInspector, closeInspector])
   React.useEffect(() => {
-    if (!showInspector) return
     function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !inspectorToggle.current?.getClientRects().length) return
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !roomEscape.dismiss()) return
       event.preventDefault()
-      closeInspector()
+      event.stopPropagation()
     }
-    window.addEventListener("keydown", escape)
-    return () => window.removeEventListener("keydown", escape)
-  }, [showInspector, closeInspector])
+    window.addEventListener("keydown", escape, true)
+    return () => window.removeEventListener("keydown", escape, true)
+  }, [roomEscape])
   async function run(kind: "open" | RoomAction["action"], task: (signal: AbortSignal) => Promise<RoomOwnerOpenError | void>) {
     if (pending.current) return
     const controller = new AbortController()
@@ -236,10 +244,15 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const ownerTitle = owner && (owner.title || `${owner.workspace.name} · ${new Intl.DateTimeFormat(language, {
     dateStyle: "medium", timeStyle: "short",
   }).format(owner.createdAt)}`)
-  function cancelRename() {
+  const cancelRename = React.useCallback(() => {
     setFailure(current => current === "rename" ? undefined : current)
     returnRenameFocus.current = true; edit(false)
-  }
+  }, [])
+  React.useLayoutEffect(() => roomEscape.register("rename", () => {
+    if (!editing || !renameForm.current?.contains(document.activeElement)) return false
+    if (!busy) cancelRename()
+    return true
+  }), [roomEscape, editing, busy, cancelRename])
   const mutate = (action: RoomAction) => void run(action.action, async signal => {
     const updated = await request<Room>(signal, { action })
     if (signal.aborted) return
@@ -248,17 +261,13 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     edit(false); reload(); updateRoom(updated, action.action)
   })
   const restore = () => mutate({ action: "restore", roomId: id })
-  return h(React.Fragment, null,
+  return h(RoomEscapeContext.Provider, { value: roomEscape },
     h("article", { className: "bureau-room-thread", "aria-label": room?.title },
       h("header", { className: "bureau-room-thread-header" },
         h("button", { ref: backButton, type: "button", className: "bureau-button bureau-room-back", onClick: goBack }, t("roomsBack", labels)),
-        room && (editing && !room.archived ? h("form", { className: "bureau-room-rename", onSubmit: (event: React.FormEvent) => {
+        room && (editing && !room.archived ? h("form", { ref: renameForm, className: "bureau-room-rename", onSubmit: (event: React.FormEvent) => {
           event.preventDefault()
           if (title.trim() && !busy) mutate({ action: "rename", roomId: id, title })
-        }, onKeyDown: (event: React.KeyboardEvent) => {
-          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-            event.preventDefault(); event.stopPropagation(); if (!busy) cancelRename()
-          }
         } },
         h("input", { ref: titleInput, className: "bureau-input", "aria-label": t("roomTitle"), value: title, readOnly: busy,
           onChange: (event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value) }),
