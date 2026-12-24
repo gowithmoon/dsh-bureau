@@ -670,6 +670,33 @@ it("tells the coordinator which employee directory input to correct without expo
   })
 })
 
+it("filters coordinator employee listings by department and hides disabled employees by default", async () => {
+  const { bureau, owner } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  const run = async (name: string, args: unknown) => JSON.parse(await owner.tools.get(name)!.execute(args, { agent: owner.agent }))
+  await run("bureau_set_employees", { employees: [
+    { name: "Product member", departmentIds: ["product"] },
+    { name: "Disabled product member", departmentIds: ["product"], disabled: true },
+    { name: "Unassigned member" },
+  ] })
+
+  const list = () => run("bureau_list_employees", { departmentId: "product" })
+  expect((await list()).employees.map(({ name }: { name: string }) => name)).toEqual(["Product member"])
+  const { employees } = await run("bureau_list_employees", { departmentId: "product", includeDisabled: true })
+  expect(employees.map(({ name }: { name: string }) => name).sort()).toEqual(["Disabled product member", "Product member"])
+})
+
+it("keeps the AI tool invalid_input code and explains how to shorten an oversized room message", async () => {
+  const { bureau, owner, room } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  const result = await owner.tools.get("bureau_send_message")!.execute({
+    roomId: room.id, content: "x".repeat(32_001),
+  }, { agent: owner.agent })
+  expect(JSON.parse(result)).toEqual({
+    code: "invalid_input", message: "Room messages cannot exceed 32000 characters.",
+  })
+})
+
 it("rejects cross-room reads and writes from task sessions and non-owning coordinators", async () => {
   const { bureau, rooms, room, employeeId, owner, agents, create } = await fixture()
   const otherOwner = nativeAgent("other-owner", "/two")

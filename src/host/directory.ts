@@ -107,6 +107,18 @@ export function createDirectory(deps: Dependencies) {
       return { changedEmployees: [...pending.values()].map(({ id, name }) => ({ id, name })) }
     }),
     read: (lang: Language = "en") => run(async () => { await open(lang); return snapshot(await catalog()) }),
+    listEmployees: ({ departmentId, includeDisabled }: { departmentId?: unknown; includeDisabled?: unknown }) => run(async () => {
+      if (departmentId !== undefined && (typeof departmentId !== "string" || !departmentId || departmentId.length > 128))
+        return fail("invalid_input", "departmentId")
+      if (includeDisabled !== undefined && typeof includeDisabled !== "boolean") return fail("invalid_input", "includeDisabled")
+      const { employees, departments } = await open("en")
+      if (departmentId !== undefined && !departments.has(departmentId)) return fail("unknown_department", "departmentId", departmentId)
+      return {
+        employees: [...employees.values()].filter(item => (includeDisabled || !item.disabled) &&
+          (departmentId === undefined || item.departmentIds.includes(departmentId))),
+        departments: [...departments.values()].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
+      }
+    }),
     readToolset: () => run(async () => {
       const { departments } = await open("en")
       const { skillSummaries, mcp, warnings } = await catalog()

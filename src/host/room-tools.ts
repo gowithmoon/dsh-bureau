@@ -29,7 +29,8 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
               : `Correct the ${field} field (${code}).` })
           }
           if (error instanceof RoomError || error instanceof StorageError) {
-            return JSON.stringify({ code: error.code, message: error.message })
+            const code = error instanceof RoomError && error.code === "message_too_long" ? "invalid_input" : error.code
+            return JSON.stringify({ code, message: error.message })
           }
           console.error("Bureau tool operation failed", error)
           return JSON.stringify({ code: "operation_failed", message: "Bureau could not complete the operation." })
@@ -65,17 +66,9 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
     })
     register("bureau_list_employees", "Find existing Bureau employees by optional department. Disabled employees are excluded by default.",
       shape({ departmentId: string, includeDisabled: boolean }), async (args, id) => {
-        const { departmentId, includeDisabled } = args
-        if (departmentId !== undefined && (typeof departmentId !== "string" || !departmentId || departmentId.length > 128))
-          throw new DirectoryError("invalid_input", "departmentId")
-        if (includeDisabled !== undefined && typeof includeDisabled !== "boolean") throw new DirectoryError("invalid_input", "includeDisabled")
-        const snapshot = await (await directory(id)).read()
-        if (departmentId !== undefined && !snapshot.departments.some(item => item.id === departmentId))
-          throw new DirectoryError("unknown_department", "departmentId", departmentId)
-        return { employees: snapshot.employees.filter(item => (includeDisabled || !item.disabled) &&
-          (departmentId === undefined || item.departmentIds.includes(departmentId)))
-          .map(({ id, name, title, departmentIds, skills, mcp, disabled }) => ({ id, name, title, departmentIds, skills, mcp, disabled })),
-          departments: snapshot.departments.map(({ id, name }) => ({ id, name })) }
+        const { employees, departments } = await (await directory(id)).listEmployees(args)
+        return { employees: employees.map(({ id, name, title, departmentIds, skills, mcp, disabled }) => ({ id, name, title, departmentIds, skills, mcp, disabled })),
+          departments: departments.map(({ id, name }) => ({ id, name })) }
       })
     register("bureau_set_employees", "Recruit or update Bureau employees. Omit id and provide name to recruit; provide id to update only supplied fields.",
       shape({ employees: { type: "array", minItems: 1, maxItems: 100, items: shape({

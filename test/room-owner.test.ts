@@ -55,6 +55,39 @@ it("offers generic feedback for an unrecognized failure without navigating", asy
   expect(openNative).not.toHaveBeenCalled()
 })
 
+it("releases the owner open on timeout during native refresh, blocks late navigation, and retries the same owner", async () => {
+  const fetch = stubCoordinator(Response.json({}), Response.json({}))
+  let finishRefresh!: () => void
+  let startRefresh!: () => void
+  const refresh = new Promise<void>(resolve => { finishRefresh = resolve })
+  const refreshStarted = new Promise<void>(resolve => { startRefresh = resolve })
+  const navigate = vi.fn()
+  const openNative = vi.fn(async (id: string, signal: AbortSignal) => {
+    if (openNative.mock.calls.length === 1) {
+      startRefresh()
+      await refresh
+    }
+    if (!signal.aborted) navigate(id)
+  })
+  const controller = new AbortController()
+  const attempt = openRoomOwner("owner-1", openNative)
+  const result = vi.fn()
+  void attempt(controller.signal).then(result)
+  await refreshStarted
+
+  controller.abort(new DOMException("Timed out", "TimeoutError"))
+  await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith("roomOwnerOpenFailed"))
+  expect(navigate).not.toHaveBeenCalled()
+
+  await expect(attempt(signal)).resolves.toBeUndefined()
+  finishRefresh()
+  await openNative.mock.results[0]!.value
+  expect(navigate).toHaveBeenCalledExactlyOnceWith("owner-1")
+  expect(fetch.mock.calls.map(([, options]) => JSON.parse(String(options.body)))).toEqual([
+    { action: "open", sessionId: "owner-1" }, { action: "open", sessionId: "owner-1" },
+  ])
+})
+
 it("allows retry when native chat fails to open after the coordinator responds successfully", async () => {
   stubCoordinator(Response.json({}), Response.json({}))
   const openNative = vi.fn<(id: string, signal: AbortSignal) => Promise<void>>()
