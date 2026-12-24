@@ -2,7 +2,7 @@
   "name": "dsh-bureau",
   "version": "0.0.0",
   "private": true,
-  "description": "DSH plugin: a coordinator-led team of AI employees working in task rooms",
+  "description": "DSH plugin for delegating work to AI teammates and tracking it in shared spaces",
   "type": "module",
   "license": "UNLICENSED",
   "engines": {
