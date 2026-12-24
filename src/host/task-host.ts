@@ -133,7 +133,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           if (live) wakes.cancel(roomId, target)
           return "skipped"
         }
-        if (!live || unavailable.has(agent)) return "session_unavailable"
+        if (!live) return "session_unavailable"
+        if (unavailable.has(agent)) return restoreFailure
         wakes.bind(roomId, target, sessionId)
         const batch = wakes.next(roomId, target)
         if (!batch) return
@@ -145,7 +146,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           if (live) wakes.cancel(roomId, target)
           return "skipped"
         }
-        if (!live || unavailable.has(agent)) return "session_unavailable"
+        if (!live) return "session_unavailable"
+        if (unavailable.has(agent)) return restoreFailure
         if (!received) {
           if (agent.status === "running") return
           const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")

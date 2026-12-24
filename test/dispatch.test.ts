@@ -274,6 +274,24 @@ it("publishes a failed owner wake after sending and clears it only after confirm
   expect(create).not.toHaveBeenCalled()
 })
 
+it("keeps a pending owner wake when the resolved agent is disposed before delivery", async () => {
+  const { rooms, room, owner, resolve, listeners, restart } = await fixture()
+  resolve.mockImplementationOnce(async () => {
+    await listeners["agent/disposed"]?.({ agent: owner.agent })
+    return { agent: owner.agent }
+  })
+  expect(await rooms.queueUserMessage(room.id, { content: "Still pending" }))
+    .toEqual({ seq: 1, messageId: expect.any(String) })
+  await vi.waitFor(async () => expect((await rooms.details(room.id)).wakeWarnings)
+    .toEqual([{ target: "coordinator", code: "wake_failed" }]))
+  expect(owner.agent.followup).not.toHaveBeenCalled()
+  const reopened = restart()
+  await vi.waitFor(async () => expect((await reopened.details(room.id)).wakeWarnings).toBeUndefined())
+  expect(owner.agent.followup).toHaveBeenCalledTimes(1)
+  expect((await reopened.readRoom(owner.agent.id, room.id, {})).messages)
+    .toMatchObject([{ seq: 1, content: "Still pending" }])
+})
+
 it("merges three busy mentions and lets the next turn read every unread message", async () => {
   const { rooms, room, employeeId, agents, create, idle } = await fixture()
   const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
