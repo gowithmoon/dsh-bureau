@@ -5,6 +5,8 @@ import { directPath, type DirectResult, type DirectWorkspace } from "../shared/d
 import { directoryNameLimit, directoryPath } from "../shared/directory.js"
 import type { CapabilityDirectory, DefaultField, DepartmentInput, DepartmentView, DirectoryCommand,
   DirectorySnapshot, EmployeeInput, EmployeeView, Language } from "../shared/directory.js"
+import { ConfirmDialog, Drawer, MoreMenu, MultiSelectTags, Switch } from "./directory-controls.js"
+import { employeeGroups, selectEmployeeTemplate, type EmployeeDraft } from "./employee-view.js"
 
 const h = React.createElement
 const dictionaries = { en, zh }
@@ -52,7 +54,7 @@ function useDirectory(lang: Language) {
   const [loadError, setLoadError] = React.useState<keyof typeof en>()
   const [writeError, setWriteError] = React.useState<keyof typeof en>()
   const [busy, setBusy] = React.useState(false)
-  const [saved, setSaved] = React.useState(false)
+  const [saved, setSaved] = React.useState<string>()
   const [reload, refresh] = React.useReducer((n: number) => n + 1, 0)
   const readRequest = React.useRef<AbortController | null>(null)
   const writeRequest = React.useRef<AbortController | null>(null)
@@ -88,13 +90,13 @@ function useDirectory(lang: Language) {
     return () => { stopped = true; clearTimeout(timer); readRequest.current?.abort() }
   }, [lang, reload])
 
-  async function mutate(command: DirectoryCommand) {
+  async function mutate(command: DirectoryCommand, message?: string) {
     if (writeRequest.current) return false
     readRequest.current?.abort()
     const controller = new AbortController()
     writeRequest.current = controller
     setBusy(true)
-    setSaved(false)
+    setSaved(undefined)
     setWriteError(undefined)
     try {
       const next = await request(lang, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]), command)
@@ -102,7 +104,7 @@ function useDirectory(lang: Language) {
       lastSnapshot.current = next
       setSnapshot(next)
       setLoadError(undefined)
-      setSaved(true)
+      setSaved(message ?? translator({ lang })("saved"))
       return true
     } catch (reason) {
       if (!controller.signal.aborted) setWriteError(errorKey(reason, "writeFailed"))
@@ -113,7 +115,7 @@ function useDirectory(lang: Language) {
     }
   }
 
-  function clearFeedback() { setWriteError(undefined); setSaved(false) }
+  function clearFeedback() { setWriteError(undefined); setSaved(undefined) }
   return { snapshot, loadError, writeError, busy, saved, refresh, mutate, clearFeedback }
 }
 
@@ -149,7 +151,7 @@ function DirectoryPanel({ kind, t, state, toolbar, children, editing }: { kind: 
     feedback(t, loadError),
     !editing && feedback(t, writeError),
     h("div", { role: "status", style: secondary },
-      !editing && busy ? t("saving") : !snapshot && !loadError ? t("loading") : saved ? t("saved") : ""),
+      !editing && busy ? t("saving") : !snapshot && !loadError ? t("loading") : saved ?? ""),
     snapshot && h(React.Fragment, null,
       snapshot.capabilities.warnings.includes("skills") && h("p", { style: secondary }, t("skillsWarning")),
       snapshot.capabilities.warnings.includes("mcp") && h("p", { style: secondary }, t("mcpWarning")),
@@ -257,154 +259,246 @@ function Confirmation({ title, message, command, busy, writeError, t, close, mut
 
 const blankEmployee: EmployeeInput = { name: "", title: "", persona: "", departmentIds: [], skills: [], mcp: [], disabled: false }
 
-function EmployeeEditor(props: EditorProps & { employee?: EmployeeView; snapshot: DirectorySnapshot }) {
-  const { t, employee, snapshot, mutate, close } = props
+function workbenchButton(text: string, props: React.ComponentPropsWithRef<"button"> & { "data-bureau-initial-focus"?: boolean } = {}) {
+  const { className, ...options } = props
+  return h("button", { type: "button", ...options, className: className ? `bureau-button ${className}` : "bureau-button" }, text)
+}
+
+function employeeError(t: T, error?: keyof typeof en, id?: string) {
+  return error && h("p", { id, className: "bureau-employee-error", role: "alert" }, t(error))
+}
+
+function employeeField(label: string, input: React.ReactNode, error?: React.ReactNode) {
+  return h("div", { className: "bureau-employee-field" },
+    h("label", { className: "bureau-employee-field" }, label, input), error)
+}
+
+function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close, returnFocus }: EditorProps & {
+  employee?: EmployeeView; snapshot: DirectorySnapshot; returnFocus(): HTMLElement | null
+}) {
   const [base] = React.useState<EmployeeInput>(() => employee ?? blankEmployee)
-  const [draft, setDraft] = React.useState(base)
-  const [template, setTemplate] = React.useState("")
-  const prior = React.useRef<EmployeeInput | undefined>(undefined)
-  const [invalid, setInvalid] = React.useState(false)
+  const [{ draft, template }, setEditor] = React.useState<EmployeeDraft>(() => ({ draft: base }))
+  const [submittedName, submitName] = React.useState<string>()
+  const [removed, setRemoved] = React.useState({ skills: [] as string[], mcp: [] as string[] })
+  const nameInput = React.useRef<HTMLInputElement>(null)
+  const nameErrorId = React.useId()
+  const serverNameError = writeError === "invalid_name" || writeError === "duplicate_employee_name" ? writeError : undefined
+  const nameError = submittedName === draft.name ? (!draft.name.trim() ? "invalid_name" : serverNameError) : undefined
+  React.useEffect(() => { if (nameError && !busy) nameInput.current?.focus() }, [nameError, busy])
   const { departments, capabilities } = snapshot
   function change<K extends keyof EmployeeInput>(key: K, value: EmployeeInput[K]) {
-    setDraft(previous => ({ ...previous, [key]: value }))
+    setEditor(previous => ({ ...previous, draft: { ...previous.draft, [key]: value } }))
   }
-  function prefill(value: string) {
-    setTemplate(value)
-    const department = departments.find(candidate => candidate.id === value)
-    const original = prior.current
-    if (!department) {
-      if (original) setDraft({ ...draft, title: original.title, persona: original.persona,
-        skills: original.skills, mcp: original.mcp,
-        departmentIds: draft.departmentIds.filter(id => id !== template || original.departmentIds.includes(id)) })
-      prior.current = undefined
-      return
-    }
-    prior.current ??= draft
-    const ids = draft.departmentIds.filter(id => id !== template || original?.departmentIds.includes(id))
-    setDraft({ ...draft, title: department.duty, persona: department.defaultPersona,
-      skills: department.defaultSkills, mcp: department.defaultMcp, departmentIds: [...new Set([...ids, department.id])] })
+  function capabilityTags(key: "skills" | "mcp", legend: string, help: string) {
+    const available = new Set(capabilities[key])
+    const options = [...new Set([...available, ...draft[key], ...removed[key]])]
+      .map(value => ({ value, text: value, unavailable: !available.has(value) }))
+    return h(MultiSelectTags, { legend, help, options, values: draft[key], empty: t("noOptions"), unavailableLabel: t("unavailable"),
+      onChange: values => {
+        const dropped = draft[key].filter(value => !available.has(value) && !values.includes(value))
+        if (dropped.length) setRemoved(previous => ({ ...previous, [key]: [...previous[key], ...dropped] }))
+        change(key, values)
+      } })
   }
   async function save() {
     const name = draft.name.trim()
-    setInvalid(!name)
-    if (!name) return
-    const input = { ...draft, name }
+    submitName(draft.name)
+    if (!name) { nameInput.current?.focus(); return }
+    const { title, persona, departmentIds, skills, mcp, disabled } = draft
+    const input = { name, title, persona, departmentIds, skills, mcp, disabled }
     if (await mutate(employee ? { action: "employee.update", id: employee.id, input: changed(base, input) }
       : { action: "employee.create", input })) close()
   }
   const known = new Set(departments.map(({ id }) => id))
   const missing = draft.departmentIds.filter(id => !known.has(id))
-  return h(SaveForm, { ...props, onSave: save, title: employee ? t("editEmployee", { name: employee.name }) : t("newEmployee") },
-    textField(t("name"), draft.name, value => { setInvalid(false); change("name", value) },
-      { required: true, maxLength: directoryNameLimit, autoFocus: true, "aria-invalid": invalid }),
-    invalid && feedback(t, "invalid_name"),
-    !employee && departments.length > 0 && fieldLabel(t("template"), h("select", { value: template, style: control,
-      onChange: (event: React.ChangeEvent<HTMLSelectElement>) => prefill(event.currentTarget.value),
-    }, h("option", { value: "" }, t("noTemplate")),
-    departments.map(({ id, name }) => h("option", { key: id, value: id }, name))), t("templateHelp")),
-    textField(t("title"), draft.title, value => change("title", value)),
-    textarea(t("persona"), draft.persona, value => change("persona", value)),
-    h(Picker<string>, { legend: t("membership"), values: draft.departmentIds, empty: t("noOptions"),
-      options: [...departments.map(({ id, name }) => ({ value: id, text: name })),
-        ...missing.map(id => ({ value: id, text: t("unavailable"), unavailable: true }))],
-      onChange: values => change("departmentIds", values) }),
-    h(CapabilityPickers, { t, capabilities, skills: draft.skills, mcp: draft.mcp,
-      onSkills: value => change("skills", value), onMcp: value => change("mcp", value) }),
-    employee && h("div", { role: "group", "aria-label": t("reserved"), style: actions },
-      button(t("roomSessions"), undefined, true),
-      h("small", { style: secondary }, t("reserved"))))
+  return h(Drawer, { title: employee ? t("editEmployee", { name: employee.name }) : t("newEmployee"),
+    onClose: close, closeLabel: t("close"), busy, returnFocus },
+    h("form", { className: "bureau-employee-form", noValidate: true,
+      onSubmit: (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (!busy) void save() } },
+    h("div", { className: "bureau-overlay-body" },
+      h("fieldset", { className: "bureau-employee-fields", disabled: busy },
+        employeeField(t("name"), h("input", { ref: nameInput, className: "bureau-input", value: draft.name, required: true,
+          "data-bureau-initial-focus": true, "aria-invalid": !!nameError, "aria-describedby": nameError ? nameErrorId : undefined,
+          maxLength: directoryNameLimit, onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+            submitName(undefined); change("name", event.currentTarget.value)
+          } }), employeeError(t, nameError, nameErrorId)),
+        !employee && departments.length > 0 && employeeField(t("template"),
+          h("select", { className: "bureau-input", value: template?.id ?? "",
+            onChange: (event: React.ChangeEvent<HTMLSelectElement>) => {
+              const value = event.currentTarget.value
+              setEditor(previous => selectEmployeeTemplate(previous, departments.find(department => department.id === value)))
+            } }, h("option", { value: "" }, t("noTemplate")),
+          departments.map(({ id, name }) => h("option", { key: id, value: id }, name)))),
+        employeeField(t("title"), h("input", { className: "bureau-input", value: draft.title,
+          onChange: (event: React.ChangeEvent<HTMLInputElement>) => change("title", event.currentTarget.value) })),
+        employeeField(t("persona"), h("textarea", { className: "bureau-input", rows: 4, value: draft.persona,
+          onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => change("persona", event.currentTarget.value) })),
+        h(MultiSelectTags, { legend: t("membership"), values: draft.departmentIds, empty: t("noOptions"), unavailableLabel: t("unavailable"),
+          options: [...departments.map(({ id, name }) => ({ value: id, text: name })),
+            ...missing.map(value => ({ value, text: value, unavailable: true }))],
+          onChange: values => change("departmentIds", values) }),
+        capabilityTags("skills", t("skills"), t("skillsHelp")),
+        capabilityTags("mcp", t("mcp"), t("mcpHelp")),
+        employeeError(t, serverNameError ? undefined : writeError))),
+    h("div", { className: "bureau-overlay-footer" },
+      busy && h("span", { role: "status", className: "bureau-control-note" }, t("saving")),
+      workbenchButton(t("cancel"), { onClick: close, disabled: busy }),
+      workbenchButton(t("save"), { className: "bureau-button-primary", type: "submit", disabled: busy }))))
 }
 
-function employeeGroups(employees: EmployeeView[], departments: DepartmentView[]) {
-  const groups = new Map(departments.map(department => [department.id, { department, people: [] as EmployeeView[] }]))
-  const unassigned: EmployeeView[] = []
-  for (const employee of employees) {
-    let assigned = false
-    for (const id of employee.departmentIds) {
-      const group = groups.get(id)
-      if (group) { assigned = true; group.people.push(employee) }
-    }
-    if (!assigned) unassigned.push(employee)
-  }
-  return [...groups.values(), { department: undefined, people: unassigned }].filter(({ people }) => people.length)
-}
+type DirectOpen = (id: string, signal: AbortSignal) => Promise<void>
+type DirectTarget = { rowId: string; employee: EmployeeView; trigger: HTMLElement }
+type DirectAttempt = DirectTarget & { workspaces?: readonly DirectWorkspace[]; pending: boolean; error?: keyof typeof en }
 
-function DirectDialog({ employee, t, close, open }: { employee: EmployeeView; t: T; close(): void;
-  open(id: string, signal: AbortSignal): Promise<void> }) {
-  const [workspaces, setWorkspaces] = React.useState<readonly DirectWorkspace[]>()
-  const [selection, select] = React.useState("")
-  const [busy, setBusy] = React.useState(true)
-  const [error, setError] = React.useState<keyof typeof en>()
-  const controller = React.useMemo(() => new AbortController(), [])
-  async function run(workspaceId?: string, signal = controller.signal) {
-    setBusy(true); setError(undefined)
+function useDirect(open?: DirectOpen) {
+  const [attempt, setAttempt] = React.useState<DirectAttempt>()
+  const request = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => request.current?.abort(), [])
+  async function run(target: DirectTarget, workspaceId?: string) {
+    if (!open || request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    const existing = workspaceId ? attempt?.workspaces : undefined
+    setAttempt({ ...target, workspaces: existing, pending: true })
     try {
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)])
+      const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
       const response = await fetch(new URL(directPath, document.baseURI), { method: "POST", credentials: "same-origin", signal: deadline,
-        headers: { "Content-Type": "application/json", "x-bureau-request": "1" }, body: JSON.stringify({ employeeId: employee.id, workspaceId }) })
+        headers: { "Content-Type": "application/json", "x-bureau-request": "1" }, body: JSON.stringify({ employeeId: target.employee.id, workspaceId }) })
       const result: DirectResult & { code?: string } = await response.json()
       if (!response.ok) throw new Error(result.code)
-      if (result.sessionId) { await open(result.sessionId, deadline); if (!signal.aborted) close() }
-      else setWorkspaces(result.workspaces)
+      deadline.throwIfAborted()
+      if (result.sessionId) {
+        await open(result.sessionId, deadline)
+        deadline.throwIfAborted()
+        setAttempt(undefined)
+      } else if (Array.isArray(result.workspaces)) setAttempt({ ...target, workspaces: result.workspaces, pending: false })
+      else throw new Error("open_failed")
     } catch (cause) {
-      const code = (cause as Error)?.message
-      if (!signal.aborted) setError(code === "invalid_workspace" ? "directInvalidWorkspace" : code === "disabled_employee" ? "directDisabled" : "directFailed")
-    } finally { if (!signal.aborted) setBusy(false) }
+      const code = cause instanceof Error ? cause.message : undefined
+      const error = code === "invalid_workspace" ? "directInvalidWorkspace" : code === "disabled_employee" ? "directDisabled" : "directFailed"
+      if (!controller.signal.aborted) setAttempt({ ...target, workspaces: existing, pending: false, error })
+    } finally { request.current = null }
   }
-  React.useEffect(() => {
-    const initial = new AbortController()
-    void run(undefined, initial.signal)
-    return () => initial.abort()
-  }, [])
-  React.useEffect(() => () => controller.abort(), [controller])
-  return h(Modal, { title: t("directWith", { name: employee.name }), close, busy },
-    h("p", null, t("directHelp")),
-    busy && h("p", { role: "status" }, t("loading")),
-    feedback(t, error),
-    error && button(t("retry"), () => { select(""); void run() }, busy),
-    workspaces?.length === 0 && h("p", null, t("directNoWorkspaces")),
-    !!workspaces?.length && h("form", { onSubmit: (event: React.FormEvent) => { event.preventDefault(); if (selection) void run(selection) } },
-      h("label", null, t("directWorkspace"), h("select", { value: selection, required: true, disabled: busy,
-        onChange: (event: React.ChangeEvent<HTMLSelectElement>) => select(event.target.value) },
-        h("option", { value: "" }, t("directChoose")),
-        workspaces.map(ws => h("option", { key: ws.id, value: ws.id }, `${ws.title || ws.path} — ${ws.path}`)))),
-      button(t("openDirect"), undefined, !selection || busy, "submit")))
+  return { attempt, run, clear: () => { if (!request.current) setAttempt(undefined) } }
 }
 
-export function EmployeePanel(props: PanelProps & { openNativeSession?: (id: string, signal: AbortSignal) => Promise<void> } = {}) {
+function DirectDialog({ attempt, t, close, confirm, returnFocus }: { attempt: DirectAttempt; t: T; close(): void;
+  confirm(id: string): void; returnFocus(): HTMLElement | null }) {
+  const [selection, select] = React.useState("")
+  const { workspaces, pending, error } = attempt
+  const workspacesId = React.useId()
+  return h(ConfirmDialog, { title: t("directWith", { name: attempt.employee.name }), onClose: close,
+    closeLabel: t("close"), busy: pending, returnFocus },
+    h("form", { className: "bureau-employee-form",
+      onSubmit: (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (selection && !pending) confirm(selection) } },
+    h("div", { className: "bureau-overlay-body" }, workspaces?.length
+      ? h("fieldset", { className: "bureau-workspace-options", disabled: pending },
+        h("legend", null, t("directWorkspace")),
+        workspaces.map(ws => h("label", { className: "bureau-workspace-option", key: ws.id },
+          h("input", { type: "radio", name: workspacesId, checked: selection === ws.id, onChange: () => select(ws.id) }),
+          h("span", null, ws.title || ws.path), ws.title && h("small", { className: "bureau-control-note" }, ws.path))))
+      : h("p", null, t("directNoWorkspaces")), employeeError(t, error)),
+    h("div", { className: "bureau-overlay-footer" },
+      pending && h("span", { role: "status", className: "bureau-control-note" }, t("openingDirect")),
+      workbenchButton(t("cancel"), { onClick: close, disabled: pending, "data-bureau-initial-focus": true }),
+      !!workspaces?.length && workbenchButton(t("openDirect"), { type: "submit", className: "bureau-button-primary", disabled: !selection || pending }))))
+}
+
+function departmentColor(color?: string) {
+  return color ? { "--bureau-employee-color": color } as React.CSSProperties : undefined
+}
+
+export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOpen } = {}) {
   const t = translator(props)
-  const state = useDirectory(props.lang ?? "zh")
-  const { snapshot, busy, mutate, clearFeedback } = state
-  const [editor, setEditor] = React.useState<{ kind: "new" } | { kind: "edit" | "delete"; employee: EmployeeView }>()
-  function open(next: typeof editor) { clearFeedback(); setEditor(next) }
-  const modal = { t, busy, mutate, writeError: state.writeError, close: () => setEditor(undefined) }
+  const { snapshot, busy, saved, loadError, writeError, refresh, mutate, clearFeedback } = useDirectory(props.lang ?? "zh")
+  const [editor, setEditor] = React.useState<({ kind: "new" } | { kind: "edit" | "delete"; employee: EmployeeView }) & { trigger: HTMLElement }>()
+  const [menuRow, setMenuRow] = React.useState<string>()
+  const newButton = React.useRef<HTMLButtonElement>(null)
+  const [toggle, setToggle] = React.useState<{ id: string; disabled: boolean }>()
+  const direct = useDirect(props.openNativeSession)
   const departments = snapshot?.departments ?? []
-  const names = new Map(departments.map(({ id, name }) => [id, name]))
-  const groups = employeeGroups(snapshot?.employees ?? [], departments)
-  const [direct, setDirect] = React.useState<EmployeeView>()
-  return h(DirectoryPanel, { kind: "employee", t, state, editing: !!editor,
-    toolbar: button(t("newEmployee"), () => open({ kind: "new" }), !snapshot || busy) },
-    groups.length === 0 && h("p", { style: secondary }, t("noEmployees")),
-    groups.map(({ department, people }) => h("section", { key: department?.id ?? "" },
-      h("h3", null, department?.name ?? t("unassigned")),
-      h("ul", { style: list }, people.map(employee => {
-        const { id, name, title, departmentIds, skills, mcp, disabled } = employee
-        const memberships = departmentIds.flatMap(value => names.has(value) ? [names.get(value)!] : [])
-        return h("li", { key: id, style: card },
-          h("strong", null, name), " · ", title || t("noTitle"),
-          h("p", { style: { ...gap, ...secondary } }, t("memberships", { names: memberships.join(t("separator")) || t("unassigned") })),
-          h("p", { style: gap }, t(disabled ? "disabled" : "enabled"), " · ", t("counts", { skills: skills.length, mcp: mcp.length })),
-          h("div", { style: actions }, button(t("edit"), () => open({ kind: "edit", employee }), busy),
-            button(t(disabled ? "enable" : "disable"), () => { void mutate({ action: "employee.toggle", id, disabled: !disabled }) }, busy),
-            button(t("remove"), () => open({ kind: "delete", employee }), busy),
-            button(t("openDirect"), () => setDirect(employee), busy || disabled || !props.openNativeSession)))
-      })))),
-    direct && props.openNativeSession && h(DirectDialog, { key: direct.id, employee: direct, t, close: () => setDirect(undefined), open: props.openNativeSession }),
-    snapshot && (editor?.kind === "new" || editor?.kind === "edit") && h(EmployeeEditor,
-      { ...modal, snapshot, employee: editor.kind === "edit" ? editor.employee : undefined }),
-    editor?.kind === "delete" && h(Confirmation, { ...modal, title: t("remove"),
-      message: t("deleteEmployee", { name: editor.employee.name }),
-      command: { action: "employee.delete", id: editor.employee.id, confirmed: true } }))
+  const employees = snapshot?.employees ?? []
+  const departmentById = new Map(departments.map(department => [department.id, department]))
+  const groups = employeeGroups(employees, departments)
+  const disabledCount = employees.filter(employee => toggle?.id === employee.id ? toggle.disabled : employee.disabled).length
+  function open(next: NonNullable<typeof editor>) { clearFeedback(); direct.clear(); setEditor(next) }
+  const restore = (trigger: HTMLElement) => () => trigger.isConnected ? trigger : newButton.current
+  const close = () => setEditor(undefined)
+  return h("section", { className: "bureau-employees", "aria-label": t("employee") },
+    h("div", { className: "bureau-employees-toolbar" },
+      h("p", { className: "bureau-employees-summary" }, snapshot && [t("employeeCount", { count: employees.length }),
+        disabledCount > 0 && t("disabledCount", { count: disabledCount })].filter(Boolean).join(" · ")),
+      loadError && workbenchButton(t("retry"), { onClick: refresh, disabled: busy }),
+      workbenchButton(t("newEmployee"), { ref: newButton, className: "bureau-button-primary", disabled: !snapshot || busy || direct.attempt?.pending,
+        onClick: (event: React.MouseEvent<HTMLButtonElement>) => open({ kind: "new", trigger: event.currentTarget }) })),
+    employeeError(t, loadError), !editor && employeeError(t, writeError),
+    h("p", { className: "bureau-inline-status", role: "status" },
+      !editor && busy ? t("saving") : !snapshot && !loadError ? t("loading") : saved ?? ""),
+    snapshot?.capabilities.warnings.includes("skills") && h("p", { className: "bureau-control-note" }, t("skillsWarning")),
+    snapshot?.capabilities.warnings.includes("mcp") && h("p", { className: "bureau-control-note" }, t("mcpWarning")),
+    snapshot && (groups.length === 0 ? h("p", { className: "bureau-employees-empty" }, t("noEmployees"))
+      : h("table", { className: "bureau-employees-table", "aria-label": t("employee") },
+        h("thead", null, h("tr", null,
+          h("th", { scope: "col" }, t("name")), h("th", { scope: "col", className: "bureau-employee-extra" }, t("membership")),
+          h("th", { scope: "col", className: "bureau-employee-extra" }, t("skillsAndMcp")), h("th", { scope: "col" }, t("status")),
+          h("th", { scope: "col", className: "bureau-employee-action-heading" }, t("rowActions")))),
+        groups.map(({ department, rows }) => h("tbody", { key: department?.id ?? "" },
+          h("tr", { className: "bureau-employee-group" }, h("th", { scope: "rowgroup", colSpan: 5 },
+            h("span", { className: "bureau-employee-group-label" },
+              h("span", { "aria-hidden": true, className: "bureau-employee-swatch", style: departmentColor(department?.color) }),
+              department?.name ?? t("unassigned"), h("span", { className: "bureau-control-note" }, rows.length)))),
+          rows.map(({ id: rowId, employee }) => {
+            const { id, name, title, departmentIds, skills, mcp } = employee
+            const disabled = toggle?.id === id ? toggle.disabled : employee.disabled
+            const memberships = departmentIds.flatMap(value => departmentById.get(value) ?? [])
+            const color = memberships.find(item => item.color)?.color
+            const rowDirect = direct.attempt?.rowId === rowId ? direct.attempt : undefined
+            const edit = (trigger: HTMLElement) => open({ kind: "edit", employee, trigger })
+            const deleting = (trigger: HTMLElement) => open({ kind: "delete", employee, trigger })
+            return h("tr", { id: rowId, key: rowId, className: "bureau-employee-row", "data-disabled": disabled || undefined },
+              h("th", { scope: "row", className: "bureau-employee-name-cell" },
+                h("button", { type: "button", className: "bureau-button bureau-employee-name",
+                  "aria-disabled": (busy || direct.attempt?.pending) || undefined,
+                  onClick: (event: React.MouseEvent<HTMLButtonElement>) => { if (!busy && !direct.attempt?.pending) edit(event.currentTarget) } },
+                h("span", { className: "bureau-employee-avatar", "aria-hidden": true, style: departmentColor(color) }, Array.from(name)[0]),
+                h("span", null, h("strong", null, name), h("small", { className: "bureau-control-note" }, title || t("noTitle"))))),
+              h("td", { className: "bureau-employee-extra" }, memberships.map(item => item.name).join(t("separator")) || t("unassigned")),
+              h("td", { className: "bureau-employee-extra" }, t("counts", { skills: skills.length, mcp: mcp.length })),
+              h("td", null, h("div", { className: "bureau-employee-status" },
+                h(Switch, { label: t("employeeSwitch", { name }), checked: !disabled, disabled: busy || direct.attempt?.pending,
+                  onChange: checked => {
+                    setToggle({ id, disabled: !checked }); direct.clear()
+                    void mutate({ action: "employee.toggle", id, disabled: !checked }, t(checked ? "employeeToggledOn" : "employeeToggledOff", { name }))
+                      .finally(() => setToggle(undefined))
+                  } }), h("span", { className: "bureau-control-note" }, t(disabled ? "disabled" : "enabled")))),
+              h("td", null, h("div", { className: "bureau-employee-actions" },
+                workbenchButton(t("direct"), { className: "bureau-employee-direct", disabled: disabled || !props.openNativeSession,
+                  "aria-disabled": (busy || direct.attempt?.pending) || undefined,
+                  onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+                    if (busy || direct.attempt?.pending) return
+                    clearFeedback(); void direct.run({ rowId, employee, trigger: event.currentTarget })
+                  } }),
+                h(MoreMenu, { label: t("moreEmployee", { name }), open: menuRow === rowId,
+                  onOpenChange: open => setMenuRow(current => open ? rowId : current === rowId ? undefined : current),
+                  actions: [{ label: t("edit"), onSelect: edit, disabled: busy || direct.attempt?.pending },
+                    { label: t("remove"), onSelect: deleting, danger: true, disabled: busy || direct.attempt?.pending }] })),
+              rowDirect && !rowDirect.workspaces && (rowDirect.pending
+                ? h("span", { role: "status", className: "bureau-control-note bureau-employee-direct-pending" }, t("openingDirect"))
+                : employeeError(t, rowDirect.error))))
+          }))))),
+    direct.attempt?.workspaces && h(DirectDialog, { attempt: direct.attempt, t, close: direct.clear,
+      returnFocus: restore(direct.attempt.trigger), confirm: id => { if (direct.attempt) void direct.run(direct.attempt, id) } }),
+    snapshot && editor && editor.kind !== "delete" && h(EmployeeEditor,
+      { snapshot, employee: editor.kind === "edit" ? editor.employee : undefined, t, busy, writeError, mutate, close,
+        returnFocus: restore(editor.trigger) }),
+    editor?.kind === "delete" && h(ConfirmDialog, { title: t("remove"), onClose: close, closeLabel: t("close"),
+      busy, returnFocus: restore(editor.trigger) },
+    h("div", { className: "bureau-overlay-body" }, h("p", null, t("deleteEmployee", { name: editor.employee.name })), employeeError(t, writeError)),
+    h("div", { className: "bureau-overlay-footer" }, busy && h("span", { role: "status" }, t("saving")),
+      workbenchButton(t("cancel"), { onClick: close, disabled: busy, "data-bureau-initial-focus": true }),
+      workbenchButton(t("remove"), { className: "bureau-button-danger", disabled: busy,
+        onClick: () => { void mutate({ action: "employee.delete", id: editor.employee.id, confirmed: true },
+          t("employeeDeleted", { name: editor.employee.name })).then(success => { if (success) close() }) } }))))
 }
 
 function DepartmentEditor(props: EditorProps & { department?: DepartmentView; snapshot: DirectorySnapshot }) {
