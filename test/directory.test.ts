@@ -22,7 +22,7 @@ it("seeds the initial language once and restores only missing built-ins", async 
 it("validates employee assignments, preserves old unavailable capabilities, and requires confirmation to delete", async () => {
   let skills = ["research"]
   const deleted: string[] = []
-  const directory = createDirectory({ storage: memoryBureauStorage(), skills: { list: async () => skills },
+  const directory = createDirectory({ storage: memoryBureauStorage(), skills: { list: async () => skills.map(name => ({ name, description: "" })) },
     mcp: { list: async () => ["local"] }, async onEmployeeDelete(id) { deleted.push(id) } })
   const create = (input: Record<string, unknown>) => directory.execute({ action: "employee.create", input })
   await expect(create({ name: "   " })).rejects.toMatchObject({ code: "invalid_name" })
@@ -49,7 +49,7 @@ it("validates employee assignments, preserves old unavailable capabilities, and 
 })
 
 it("copies templates and applies only selected defaults to selected employees", async () => {
-  const directory = createDirectory({ storage: memoryBureauStorage(), skills: { list: async () => ["review"] }, mcp: { list: async () => [] } })
+  const directory = createDirectory({ storage: memoryBureauStorage(), skills: { list: async () => [{ name: "review", description: "Review a change" }] }, mcp: { list: async () => [] } })
   let state = await directory.execute({ action: "department.create", input: { name: "Testing", duty: "Specialist",
     defaultPersona: "Initial", defaultSkills: ["review"], defaultMcp: [], order: -1 } })
   const template = state.departments[0]!

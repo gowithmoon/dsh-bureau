@@ -18,6 +18,7 @@ const messages = {
   unknown_employee: "An employee does not exist.",
   disabled_employee: "A disabled employee cannot join a room.",
   forbidden: "This room belongs to another coordinator conversation.",
+  not_participant: "This task session is not a participant in the requested room.",
   room_archived: "Archived rooms cannot be changed.",
 } as const
 export class RoomError extends Error {
@@ -190,11 +191,11 @@ export function createRooms(deps: Dependencies) {
     }
     const binding = taskRecords().find(row => row.sessionId === sessionId)
     if (!binding) throw new RoomError("unknown_caller")
-    if (binding.roomId !== roomId) throw new RoomError("forbidden")
+    if (binding.roomId !== roomId) throw new RoomError("not_participant")
     const room = find(roomId)
     const employee = employees.get(binding.employeeId)
     if (employee?.id !== binding.employeeId || !room.participantIds.includes(employee.id) || await deps.isDirect?.(sessionId))
-      throw new RoomError("forbidden")
+      throw new RoomError("not_participant")
     if (employee.disabled) throw new RoomError("disabled_employee")
     return { room, sessionId, cursorSessionId: bindingKey(binding),
       author: { senderKind: "employee", senderEmployeeId: employee.id, senderName: employee.name } as const }
