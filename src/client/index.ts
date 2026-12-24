@@ -2,7 +2,8 @@ import * as React from "react"
 import en from "../../locale/en.json" with { type: "json" }
 import zh from "../../locale/zh.json" with { type: "json" }
 import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
-import { DepartmentPanel, EmployeePanel } from "./directory.js"
+import { EmployeePanel } from "./directory.js"
+import { DepartmentPanel } from "./departments.js"
 import { ConversationPanel, type Translate } from "./coordinator.js"
 import { coordinatorRequest } from "./coordinator-request.js"
 import { bureauStyles } from "./bureau-styles.js"
@@ -150,11 +151,11 @@ function Page({ ctx, t, target, reportLabels }: {
         setEdits: setLabelEdits, setLabels: updateLabels, t })
         : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, initialRoomId: destination.roomId,
           consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, open: openNativeSession })
-        : h("div", { className: section === "employee" ? undefined : "bureau" },
+        : h("div", { className: section === "conversation" ? "bureau" : undefined },
           section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
             setPath: setWorkspacePath, open: openNativeSession })
             : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
-             : h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })))))
+            : h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })))))
 }
 
 export const inject = ["slots", "locale", "uiWorkspace", "sessions", "layout", "sidebarRightTabs"]
