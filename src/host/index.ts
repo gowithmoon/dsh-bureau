@@ -76,8 +76,8 @@ export function apply(ctx: HostContext): void {
       onEmployeeChange: member.refresh,
       async onEmployeeDelete(id) { await direct.removeEmployee(id); await (await bureau.rooms()).removeEmployee(id) },
       skills: { async list() {
-        const registry = ctx.get("skills") as { list(): Promise<{ name: string }[]> }
-        return (await registry.list()).map(s => s.name)
+        const registry = ctx.get("skills") as { list(): Promise<readonly { name: string; description: string }[]> }
+        return registry.list()
       } },
       mcp: { async list() {
         const manager = ctx.get("mcpManager") as { list(): { name: string; configured: boolean }[] }
