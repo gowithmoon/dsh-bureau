@@ -10,9 +10,9 @@ import { editRoomDraft, sendRoomDraft, type Draft, type DraftEdit, type SendErro
 
 const h = React.createElement
 
-export function RoomComposer({ detail, labels, t, language, directory, memory, onSent }: {
+export function RoomComposer({ detail, labels, t, language, directory, memory, onSent, onArchived }: {
   detail: RoomDetails; labels: Labels; t: Translate; language: string; directory?: DirectorySnapshot
-  memory: RoomThreadMemory; onSent(): void
+  memory: RoomThreadMemory; onSent(): void; onArchived(): void
 }) {
   const { room, participants } = detail
   const [draft, setDraft] = React.useState(memory.draft)
@@ -96,7 +96,8 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
       const result = await sendRoomDraft(new URL(roomsPath, document.baseURI), room.id, draft,
         AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
       if (!controller.signal.aborted) {
-        if (result.error) setSendError(result.error)
+        if (result.error === "messageRoomArchived") onArchived()
+        else if (result.error) setSendError(result.error)
         else { updateDraft(result.draft); onSent() }
       }
     } finally { pending.current = undefined; if (!controller.signal.aborted) setSending(false) }
@@ -121,7 +122,7 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
 
   const overLimit = draft.text.length > maxMessageChars
   const visibleError = overLimit ? "messageTooLong" : sendError
-  return h("form", { ref: form, className: "bureau-room-compose", onSubmit: event => void send(event) },
+  return h("form", { ref: form, className: "bureau-room-compose", hidden: room.archived, onSubmit: event => void send(event) },
     !!options.length && h("ul", { id: listId, className: "bureau-room-mentions", role: "listbox", "aria-label": t("messageMention") },
       options.map((person, index) => h("li", { key: person.id, id: optionId(index), role: "option", "aria-selected": index === active },
         h("button", { type: "button", tabIndex: -1, onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => event.preventDefault(),
@@ -142,7 +143,7 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
       onPointerDown: closeOptions, onBlur: closeOptions, onKeyDown,
     }),
     visibleError && h("p", { id: errorId, className: "bureau-room-send-error", role: "alert" },
-      t(visibleError, { limit: maxMessageChars.toLocaleString(language) })),
+      t(visibleError, { ...labels, limit: maxMessageChars.toLocaleString(language) })),
     h("div", { className: "bureau-room-compose-bar" },
       h("span", { id: hintId, className: "bureau-room-wake-preview" }, wakeText,
         !!disabledNames?.length && h("span", null, " · ", new Intl.ListFormat(language).format(disabledNames))),
