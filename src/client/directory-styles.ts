@@ -211,4 +211,64 @@ export const directoryStyles = `
   .bureau-employee-status .bureau-control-note { display: none; }
   .bureau-employee-actions { gap: 2px; }
 }
+
+.bureau-departments { padding: 16px 24px 32px; }
+.bureau-departments-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-end: 12px; }
+.bureau-departments-summary { flex: 1; margin: 0; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13); }
+.bureau-departments-table { width: 100%; border-collapse: collapse; font: var(--dsw-font-xs-13); }
+.bureau-departments-table th, .bureau-departments-table td { padding: 8px 12px; text-align: start; }
+.bureau-departments-table thead th { border-bottom: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxs-12); }
+.bureau-departments-table thead .bureau-department-action-heading { text-align: end; }
+.bureau-departments-table tbody :is(td, th) { border-bottom: 1px solid var(--dsw-alias-border-l1); vertical-align: middle; font-weight: normal; }
+.bureau-department-identity { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.bureau-department-identity small { display: block; }
+.bureau-department-swatch {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background: var(--bureau-department-color, var(--dsw-alias-bg-layer-1));
+}
+.bureau-department-swatch[data-empty]::after {
+  content: "";
+  width: 1px;
+  height: 75%;
+  background: var(--dsw-alias-label-tertiary);
+  transform: rotate(45deg);
+}
+.bureau-department-source { color: var(--dsw-alias-label-secondary); }
+.bureau-department-count { font-variant-numeric: tabular-nums; }
+.bureau-department-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; white-space: nowrap; }
+.bureau-workbench .bureau-department-edit { padding: 4px 8px; }
+.bureau-departments-empty { margin: 12px 0 0; padding: 30px 12px; text-align: center; color: var(--dsw-alias-label-secondary); }
+.bureau-department-form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.bureau-department-form .bureau-overlay-body, .bureau-department-step { flex: 1; }
+.bureau-department-fields, .bureau-department-step { display: grid; align-content: start; gap: 14px; font: var(--dsw-font-xs-13); }
+.bureau-department-fields, .bureau-department-colors { min-width: 0; margin: 0; padding: 0; border: 0; }
+.bureau-department-colors legend { padding: 0; font-weight: 550; }
+.bureau-department-field { display: grid; min-width: 0; gap: 4px; }
+.bureau-department-field textarea { resize: vertical; }
+.bureau-department-order { width: 104px; }
+.bureau-department-palette { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.bureau-department-color-option { position: relative; display: grid; place-items: center; width: 32px; height: 32px; cursor: pointer; }
+.bureau-department-color-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.bureau-department-color-option .bureau-department-swatch { width: 22px; height: 22px; }
+.bureau-department-color-option :checked + .bureau-department-swatch { outline: 2px solid var(--dsw-alias-label-primary); outline-offset: 2px; }
+.bureau-department-color-option:has(:focus-visible) { outline: 2px solid var(--dsw-alias-link); border-radius: var(--dsw-radius-xs); }
+.bureau-department-step p, .bureau-department-recipients { margin: 0; }
+.bureau-department-recipients { padding-inline-start: 24px; overflow-wrap: anywhere; }
+.bureau-department-recipients li + li { margin-top: 6px; }
+.bureau-department-error { margin: 0; color: var(--dsw-alias-state-error-primary); font: var(--dsw-font-xs-13); }
+.bureau-departments > .bureau-department-error { margin-block: 8px; }
+@container bureau-page (max-width: 680px) {
+  .bureau-departments { padding-inline: 12px; }
+  .bureau-departments-summary { flex-basis: 100%; }
+  .bureau-departments-table :is(td, th) { padding-inline: 6px; }
+  .bureau-departments-table .bureau-department-count { display: none; }
+  .bureau-department-actions { gap: 2px; }
+}
 `

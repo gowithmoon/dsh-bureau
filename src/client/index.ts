@@ -2,7 +2,8 @@ import * as React from "react"
 import en from "../../locale/en.json" with { type: "json" }
 import zh from "../../locale/zh.json" with { type: "json" }
 import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
-import { DepartmentPanel, EmployeePanel } from "./directory.js"
+import { EmployeePanel } from "./directory.js"
+import { DepartmentPanel } from "./departments.js"
 import { ConversationPanel, type Translate } from "./coordinator.js"
 import { coordinatorRequest } from "./coordinator-request.js"
 import { bureauStyles } from "./bureau-styles.js"
@@ -147,7 +148,7 @@ function Page({ ctx, t, target, reportLabels }: {
       reading && (!snapshot || readError) && h(PageLoading, { message: t(readError ? "pageLoading" : "loading") }),
       snapshot && (section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, edits: labelEdits,
         setEdits: setLabelEdits, setLabels: updateLabels, t })
-        : h("div", { className: section === "employee" ? undefined : "bureau" },
+        : h("div", { className: section === "employee" || section === "department" ? undefined : "bureau" },
           section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
             setPath: setWorkspacePath, open: openNativeSession })
             : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
