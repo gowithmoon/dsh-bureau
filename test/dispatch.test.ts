@@ -424,6 +424,29 @@ it("keeps the receipt and claimed wake through failed recreation, then clears th
     .toEqual(["not yet read", "Lin：无法打开成员的任务会话。"])
 })
 
+it.each(["archive", "remove member"] as const)("does not bind or wake a replacement if the room changes during creation: %s", async change => {
+  const { bureau, rooms, room, employeeId, agents, create, owner } = await fixture()
+  const ping = () => rooms.postUserMessage(room.id, { content: "Dispatch", mentions: [employeeId] })
+  await ping()
+  agents.delete(create.mock.calls[0]![0].sessionId)
+  const originalCreate = create.getMockImplementation()!
+  create.mockImplementationOnce(async input => {
+    const result = await originalCreate(input)
+    if (change === "archive") await rooms.archive(room.id)
+    else await (await bureau.directory()).execute({ action: "employee.delete", id: employeeId, confirmed: true })
+    return result
+  })
+
+  const outcome = await ping()
+  expect(outcome.notified).toEqual([])
+  expect(outcome.warnings).toBeUndefined()
+  const replacement = agents.get(create.mock.calls[1]![0].sessionId)!
+  expect(replacement.agent.followup).not.toHaveBeenCalled()
+  expect(replacement.tools.size).toBe(0)
+  expect(owner.agent.followup).not.toHaveBeenCalled()
+  expect((await rooms.readMessages(room.id, {})).messages.map(message => message.content)).toEqual(["Dispatch", "Dispatch"])
+})
+
 it("uses the native inbox receipt after a flush failure instead of sending the same batch again", async () => {
   const { rooms, room, owner, flush, restart } = await fixture()
   flush.mockRejectedValueOnce(new Error("checkpoint unavailable"))
