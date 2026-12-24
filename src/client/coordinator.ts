@@ -23,5 +23,5 @@ export function useRequest(t: Translate) {
   const messages: Record<string, keyof typeof en.panel> = { no_workspaces: "noWorkspaces", invalid_workspace: "invalidWorkspace",
     session_not_found: "sessionNotFound", open_failed: "openFailed" }
   const message = error && (error.message === "invalid_labels" ? t("nameInvalid", { limit: labelLimit }) : t(messages[error.message] ?? "failed"))
-  return { run, busy, error: message, clearError: () => setError(null) }
+  return { run, busy, error: message, errorCode: error?.message, clearError: () => setError(null) }
 }
