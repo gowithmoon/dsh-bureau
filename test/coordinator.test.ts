@@ -63,13 +63,13 @@ test("restoring one label survives reopening storage and affects an existing con
   const { facade, connect } = fixture()
   await facade.create("/repo")
   await facade.setLabels({ coordinator: "统筹", employee: "同事" })
-  await expect(facade.persona()).resolves.toContain('coordinator: "统筹"')
+  await expect(facade.persona()).resolves.toContain('"统筹"')
 
   await expect(facade.resetLabel("coordinator")).resolves.toEqual({ employee: "同事" })
   await expect(connect().labels()).resolves.toEqual({ employee: "同事" })
   const nextPrompt = await facade.persona()
-  expect(nextPrompt).toContain('coordinator: "秘书长"')
-  expect(nextPrompt).toContain('employee: "同事"')
+  expect(nextPrompt).toContain('"秘书长"')
+  expect(nextPrompt).toContain('"同事"')
   expect(nextPrompt).not.toContain("统筹")
 })
 

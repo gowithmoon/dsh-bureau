@@ -89,6 +89,8 @@
     "message_error": "Error",
     "messageDeleted": "deleted",
     "messageDraft": "Message",
+    "messageLimit": "Maximum {limit} characters.",
+    "messageTooLong": "Message exceeds {limit} characters. Shorten it and try again.",
     "messageSend": "Send",
     "messageMention": "Mention someone",
     "messageSendFailed": "Could not confirm that the message was saved. Check the message history before trying again.",
