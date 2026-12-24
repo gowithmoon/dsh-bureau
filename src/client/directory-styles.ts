@@ -32,7 +32,7 @@ export const directoryStyles = `
   padding: 12px 16px 12px 20px;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
 }
-.bureau-overlay-header h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.bureau-overlay-header h2 { flex: 1; margin: 0; font-size: var(--dsw-font-base-16-font-size); font-weight: 650; overflow-wrap: anywhere; }
 .bureau-workbench .bureau-overlay-close,
 .bureau-workbench .bureau-more-trigger { width: 32px; padding: 0; border-color: transparent; background: none; }
 .bureau-overlay-body { min-height: 0; overflow: auto; padding: 16px 20px 20px; }

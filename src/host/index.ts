@@ -6,7 +6,7 @@ import { createMemberAttachment, installDirect } from "./direct-host.js"
 import { directBindings, pruneDirectBindings } from "./direct.js"
 import { installTaskHost } from "./task-host.js"
 import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
-import { createRooms, RoomError } from "./rooms.js"
+import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
 import { roomEventsPath, roomsPath, sessionProgressPath } from "../shared/rooms.js"
 import { createRoomEvents } from "./room-events.js"
@@ -17,6 +17,7 @@ import { createDirectory } from "./directory.js"
 import { directoryHandler } from "./directory-http.js"
 import { directoryPath } from "../shared/directory.js"
 import { employeeTaskSessionsPath } from "../shared/employee-task-sessions.js"
+import { employeeTaskSessionsHandler } from "./employee-task-sessions-http.js"
 import { statusPath } from "../shared/status.js"
 import { memberHistory } from "./member-history.js"
 import { decodeEmployee } from "./directory-validation.js"
@@ -186,23 +187,7 @@ export function apply(ctx: HostContext): void {
       kind: "exact", path: `/api/${directoryPath}`, auth: "required", handler: directoryHandler(bureau.directory),
     }), "bureau: directory route")
     web.effect(() => web.webServer.register({
-      kind: "exact", path: `/${employeeTaskSessionsPath}`, auth: "required",
-      async handler(req, res, peer) {
-        const send = (status: number, value: unknown) => {
-          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" })
-          res.end(JSON.stringify(value))
-        }
-        if (peer?.principal.kind !== "owner" || req.headers["sec-fetch-site"] === "cross-site") return send(403, { code: "forbidden" })
-        if (req.method !== "GET") { res.setHeader("Allow", "GET"); return send(405, { code: "invalid_input" }) }
-        const employeeId = new URL(req.url ?? "", "http://localhost").searchParams.get("employeeId")
-        if (!employeeId?.trim()) return send(400, { code: "invalid_input" })
-        try { return send(200, await bureau.employeeTaskSessions(employeeId)) }
-        catch (error) {
-          if (error instanceof RoomError && error.code === "unknown_employee") return send(404, { code: error.code })
-          console.error("Bureau employee task sessions request failed", error)
-          return send(503, { code: "operation_failed" })
-        }
-      },
+      kind: "exact", path: `/${employeeTaskSessionsPath}`, auth: "required", handler: employeeTaskSessionsHandler(bureau.employeeTaskSessions),
     }), "bureau: employee task sessions route")
   })
 }

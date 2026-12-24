@@ -74,7 +74,7 @@ export const roomWorkbenchStyles = `
 .bureau-room-sidebar :is(.bureau-inline-status:not(:empty), .bureau-room-list-note) { margin: 4px 16px 12px; overflow-wrap: anywhere; }
 .bureau-room-thread { overflow: hidden; }
 .bureau-room-thread-header { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 24px 6px; }
-.bureau-room-thread-header h2, .bureau-room-inspector-header h2 { min-width: 0; margin: 0; font-size: 17px; font-weight: 650; overflow-wrap: anywhere; }
+.bureau-room-thread-header h2, .bureau-room-inspector-header h2 { min-width: 0; margin: 0; font-size: var(--dsw-font-base-16-font-size); font-weight: 650; overflow-wrap: anywhere; }
 .bureau-room-thread-meta, .bureau-room-readonly {
   display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 24px 12px;
   border-bottom: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13);

@@ -106,6 +106,7 @@
   "directInvalidWorkspace": "This workspace is no longer registered in DSH.",
   "directDisabled": "This {employee} is disabled.",
   "directFailed": "DSH could not open this session.",
+  "directRequestFailed": "Could not get a {direct} session. Try again.",
   "roomSessions": "Task sessions",
   "taskSessionsLoading": "Loading task sessions…",
   "taskSessionsDenied": "Only the owner can view task sessions.",

@@ -1,41 +1,25 @@
 import * as React from "react"
 import type { EmployeeTaskSession } from "../shared/employee-task-sessions.js"
 import type en from "./directory.en.json"
-import { readEmployeeTaskSessions } from "./employee-task-sessions-request.js"
+import { watchEmployeeTaskSessions, type TaskSessionsState } from "./employee-task-sessions-request.js"
 import { PageLoadFailure } from "./page-status.js"
 import { StepIcon } from "./room-inspector.js"
 
 const h = React.createElement
 type Translate = (key: keyof typeof en, values?: Record<string, string | number>) => string
 type NativeOpen = (id: string, signal: AbortSignal) => Promise<void>
-type Result = Awaited<ReturnType<typeof readEmployeeTaskSessions>> | { kind: "failed" }
 
 export function EmployeeTaskSessions({ employeeId, t, initialFocus, open, busy, onOpened }: {
   employeeId: string; t: Translate; initialFocus: boolean; open?: NativeOpen; busy: boolean; onOpened(): void
 }) {
   const titleId = React.useId()
-  const [result, setResult] = React.useState<Result>()
+  const [result, setResult] = React.useState<TaskSessionsState>()
   const [revision, retry] = React.useReducer((n: number) => n + 1, 0)
   const [opening, setOpening] = React.useState<string>()
   const [openFailure, setOpenFailure] = React.useState<string>()
   const navigation = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => navigation.current?.abort(), [])
-  React.useEffect(() => {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    async function read() {
-      try {
-        const next = await readEmployeeTaskSessions(employeeId, AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
-        if (controller.signal.aborted) return
-        setResult(next)
-        if (next.kind === "loaded") timer = setTimeout(() => { void read() }, 2000)
-      } catch {
-        if (!controller.signal.aborted) setResult({ kind: "failed" })
-      }
-    }
-    void read()
-    return () => { controller.abort(); clearTimeout(timer) }
-  }, [employeeId, revision])
+  React.useEffect(() => watchEmployeeTaskSessions(employeeId, setResult), [employeeId, revision])
 
   async function openSession(sessionId: string) {
     if (!open || busy || navigation.current) return

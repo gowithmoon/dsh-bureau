@@ -1,11 +1,12 @@
 import * as React from "react"
 import type { CoordinatorSnapshot, Labels, Workspace } from "../shared/coordinator.js"
-import { roomEventsPath, type RoomListItem } from "../shared/rooms.js"
+import type { RoomListItem } from "../shared/rooms.js"
 import { conversationTitle, createConversation, groupConversationRooms, loadConversationRooms, openConversation } from "./conversation-data.js"
 import { type Translate, useRequest } from "./coordinator.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
 import { StepIcon } from "./room-inspector.js"
 import { SessionRoleIcon } from "./session-roles.js"
+import { subscribeRoomUpdates } from "./room-updates.js"
 
 const h = React.createElement
 
@@ -14,16 +15,7 @@ function useConversationRooms(enabled: boolean) {
   const [failed, setFailed] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
   const [revision, changed] = React.useReducer((x: number) => x + 1, 0)
-  React.useEffect(() => {
-    if (!enabled) return
-    const events = new EventSource(new URL(roomEventsPath, document.baseURI))
-    let polling: ReturnType<typeof setInterval> | undefined
-    const ready = () => { clearInterval(polling); polling = undefined; changed() }
-    events.addEventListener("ready", ready)
-    events.addEventListener("room", changed)
-    events.onerror = () => { polling ??= setInterval(changed, 2000) }
-    return () => { events.close(); clearInterval(polling) }
-  }, [enabled])
+  React.useEffect(() => enabled ? subscribeRoomUpdates(changed) : undefined, [enabled])
   React.useEffect(() => {
     if (!enabled) return
     const controller = new AbortController()

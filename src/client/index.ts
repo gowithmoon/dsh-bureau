@@ -75,6 +75,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
   const [roomId, selectRoom] = React.useState(target.roomId)
   const [threads] = React.useState(() => new Map<string, RoomThreadMemory>())
   const [includeArchived, showArchived] = React.useState(false)
+  const [showThread, showMobileThread] = React.useState(!!target.roomId)
   const [workspacePath, setWorkspacePath] = React.useState("")
   const [labelEdits, setLabelEdits] = React.useState<Partial<Labels>>({})
   const lastDestination = React.useRef(target.revision)
@@ -85,6 +86,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
     setDestination(target)
     selectRoom(target.roomId)
     showArchived(false)
+    showMobileThread(!!target.roomId)
   }, [target])
   const [snapshot, setSnapshot] = React.useState<CoordinatorSnapshot>()
   const lastSavedLabels = React.useRef<Partial<Labels> | undefined>(undefined)
@@ -137,7 +139,8 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
       snapshot && (section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, edits: labelEdits,
         setEdits: setLabelEdits, setLabels: updateLabels, t })
         : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, base, threads, initialRoomId: destination.roomId,
-          consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, open: openNativeSession })
+          consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, showThread, showMobileThread,
+          open: openNativeSession })
         : section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
           setPath: setWorkspacePath, open: openNativeSession, openRoom })
         : h("div", null, section === "employee"

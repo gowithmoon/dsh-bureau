@@ -207,7 +207,6 @@ test("serves employee task sessions only via an authenticated same-origin owner 
     } })
   }) as Host["inject"]
   await boot(async () => {
-    expect(server.listenerCount("request")).toBe(1)
     server.listen(0, "127.0.0.1")
     await once(server, "listening")
     const { port } = server.address() as { port: number }

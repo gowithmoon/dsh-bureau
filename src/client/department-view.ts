@@ -1,5 +1,6 @@
 import { directoryNameLimit } from "../shared/directory.js"
 import type { DefaultField, DepartmentInput, DepartmentView, DirectoryCommand, EmployeeView } from "../shared/directory.js"
+import { changedDirectoryFields } from "./directory-diff.js"
 
 const palette = ["", "#3d6fd6", "#c2611f", "#2f8f6b", "#8a6a12", "#b03a64", "#4f7a8c", "#5e7f2e", "#7a5bb5"]
 
@@ -26,14 +27,7 @@ export function departmentSave(id: string | undefined, base: DepartmentInput, dr
   const input = { ...draft, name, order }
   if (id === undefined) return { command: { action: "department.create", input } }
 
-  const changes: Partial<DepartmentInput> = {}
-  for (const key of Object.keys(input) as (keyof DepartmentInput)[]) {
-    const previous = base[key], value = input[key]
-    if (Array.isArray(value) && Array.isArray(previous)
-      ? value.length !== previous.length || value.some((entry, i) => entry !== previous[i]) : value !== previous)
-      Object.assign(changes, { [key]: value })
-  }
-  return { command: { action: "department.update", id, input: changes } }
+  return { command: { action: "department.update", id, input: changedDirectoryFields(base, input) } }
 }
 
 export const defaultFields: readonly DefaultField[] = ["persona", "skills", "mcp"]

@@ -1,13 +1,15 @@
 import * as React from "react"
 import en from "./directory.en.json" with { type: "json" }
 import zh from "./directory.zh.json" with { type: "json" }
-import { directPath, type DirectResult, type DirectWorkspace } from "../shared/direct.js"
+import { directPath, type DirectWorkspace } from "../shared/direct.js"
 import { directoryNameLimit } from "../shared/directory.js"
 import type { DirectoryCommand, DirectorySnapshot, EmployeeInput, EmployeeView, Language } from "../shared/directory.js"
 import { ConfirmDialog, Drawer, MoreMenu, MultiSelectTags, Switch } from "./directory-controls.js"
 import { DirectoryRequestError, directoryRequest } from "./directory-request.js"
 import { employeeGroups, selectEmployeeTemplate, type EmployeeDraft } from "./employee-view.js"
 import { EmployeeTaskSessions } from "./employee-task-sessions.js"
+import { openEmployeeDirect, type DirectOpen, type DirectSelection } from "./direct-open.js"
+import { changedDirectoryFields } from "./directory-diff.js"
 
 const h = React.createElement
 const dictionaries = { en, zh }
@@ -109,17 +111,6 @@ export type DirectoryState = ReturnType<typeof useDirectory>
 type T = DirectoryTranslate
 type EditorProps = Pick<DirectoryState, "busy" | "writeError" | "mutate"> & { t: T; close: () => void }
 
-function changed<T extends object>(base: T, draft: T): Partial<T> {
-  const input: Partial<T> = {}
-  for (const key of Object.keys(draft) as (keyof T)[]) {
-    const a = base[key], b = draft[key]
-    if (Array.isArray(a) && Array.isArray(b) ? a.length !== b.length || a.some((value, index) => value !== b[index]) : a !== b) {
-      input[key] = b
-    }
-  }
-  return input
-}
-
 const blankEmployee: EmployeeInput = { name: "", title: "", persona: "", departmentIds: [], skills: [], mcp: [], disabled: false }
 
 function workbenchButton(text: string, props: React.ComponentPropsWithRef<"button"> & { "data-bureau-initial-focus"?: boolean } = {}) {
@@ -170,7 +161,7 @@ function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close
     if (!name) { nameInput.current?.focus(); return }
     const { title, persona, departmentIds, skills, mcp, disabled } = draft
     const input = { name, title, persona, departmentIds, skills, mcp, disabled }
-    if (await mutate(employee ? { action: "employee.update", id: employee.id, input: changed(base, input) }
+    if (await mutate(employee ? { action: "employee.update", id: employee.id, input: changedDirectoryFields(base, input) }
       : { action: "employee.create", input })) close()
   }
   const known = new Set(departments.map(({ id }) => id))
@@ -214,62 +205,60 @@ function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close
       workbenchButton(t("save"), { className: "bureau-button-primary", type: "submit", disabled: busy }))))
 }
 
-type DirectOpen = (id: string, signal: AbortSignal) => Promise<void>
 type DirectTarget = { rowId: string; employee: EmployeeView; trigger: HTMLElement }
-type DirectAttempt = DirectTarget & { workspaces?: readonly DirectWorkspace[]; pending: boolean; error?: keyof typeof en }
+type DirectAttempt = DirectTarget & { workspaces?: readonly DirectWorkspace[]; pending: boolean; error?: keyof typeof en; retry?: DirectSelection }
 
 function useDirect(open?: DirectOpen) {
   const [attempt, setAttempt] = React.useState<DirectAttempt>()
   const request = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => request.current?.abort(), [])
-  async function run(target: DirectTarget, workspaceId?: string) {
+  async function run(target: DirectTarget, selection: DirectSelection = { employeeId: target.employee.id }) {
     if (!open || request.current) return
     const controller = new AbortController()
     request.current = controller
-    const existing = workspaceId ? attempt?.workspaces : undefined
-    setAttempt({ ...target, workspaces: existing, pending: true })
+    const { rowId, employee, trigger } = target
+    const existing = attempt?.rowId === rowId ? attempt.workspaces : undefined
+    const previousFailure = target === attempt ? attempt : undefined
+    setAttempt({ rowId, employee, trigger, workspaces: existing, pending: true,
+      error: previousFailure?.error, retry: previousFailure?.retry })
     try {
       const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
-      const response = await fetch(new URL(directPath, document.baseURI), { method: "POST", credentials: "same-origin", signal: deadline,
-        headers: { "Content-Type": "application/json", "x-bureau-request": "1" }, body: JSON.stringify({ employeeId: target.employee.id, workspaceId }) })
-      const result: DirectResult & { code?: string } = await response.json()
-      if (!response.ok) throw new Error(result.code)
-      deadline.throwIfAborted()
-      if (result.sessionId) {
-        await open(result.sessionId, deadline)
-        deadline.throwIfAborted()
-        setAttempt(undefined)
-      } else if (Array.isArray(result.workspaces)) setAttempt({ ...target, workspaces: result.workspaces, pending: false })
-      else throw new Error("open_failed")
-    } catch (cause) {
-      const code = cause instanceof Error ? cause.message : undefined
-      const error = code === "invalid_workspace" ? "directInvalidWorkspace" : code === "disabled_employee" ? "directDisabled" : "directFailed"
-      if (!controller.signal.aborted) setAttempt({ ...target, workspaces: existing, pending: false, error })
+      const result = await openEmployeeDirect(new URL(directPath, document.baseURI), selection, deadline, open)
+      if (controller.signal.aborted) return
+      if (result.kind === "opened") setAttempt(undefined)
+      else if (result.kind === "choose") setAttempt({ rowId, employee, trigger, workspaces: result.workspaces, pending: false })
+      else setAttempt({ rowId, employee, trigger, workspaces: existing, pending: false, error: result.error, retry: result.retry })
     } finally { request.current = null }
   }
-  return { attempt, run, clear: () => { if (!request.current) setAttempt(undefined) } }
+  return { attempt, run, retry: () => { if (attempt?.retry) void run(attempt, attempt.retry) },
+    clear: () => { if (!request.current) setAttempt(undefined) } }
 }
 
-function DirectDialog({ attempt, t, close, confirm, returnFocus }: { attempt: DirectAttempt; t: T; close(): void;
+function DirectDialog({ attempt, t, close, confirm, retry, returnFocus }: { attempt: DirectAttempt; t: T; close(): void; retry(): void;
   confirm(id: string): void; returnFocus(): HTMLElement | null }) {
   const [selection, select] = React.useState("")
   const { workspaces, pending, error } = attempt
+  const nativeRetry = !!attempt.retry?.sessionId
+  const retryingWorkspace = !!attempt.retry && attempt.retry.workspaceId === selection
   const workspacesId = React.useId()
   return h(ConfirmDialog, { title: t("directWith", { name: attempt.employee.name }), onClose: close,
     closeLabel: t("close"), busy: pending, returnFocus },
     h("form", { className: "bureau-employee-form",
-      onSubmit: (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (selection && !pending) confirm(selection) } },
-    h("div", { className: "bureau-overlay-body" }, workspaces?.length
+      onSubmit: (event: React.FormEvent<HTMLFormElement>) => {
+        event.preventDefault(); if (!pending) { if (nativeRetry) retry(); else if (selection) confirm(selection) }
+      } },
+    h("div", { className: "bureau-overlay-body" }, !nativeRetry && (workspaces?.length
       ? h("fieldset", { className: "bureau-workspace-options", disabled: pending },
         h("legend", null, t("directWorkspace")),
         workspaces.map(ws => h("label", { className: "bureau-workspace-option", key: ws.id },
           h("input", { type: "radio", name: workspacesId, checked: selection === ws.id, onChange: () => select(ws.id) }),
           h("span", null, ws.title || ws.path), ws.title && h("small", { className: "bureau-control-note" }, ws.path))))
-      : h("p", null, t("directNoWorkspaces")), employeeError(t, error)),
+      : h("p", null, t("directNoWorkspaces"))), employeeError(t, error)),
     h("div", { className: "bureau-overlay-footer" },
       pending && h("span", { role: "status", className: "bureau-control-note" }, t("openingDirect")),
       workbenchButton(t("cancel"), { onClick: close, disabled: pending, "data-bureau-initial-focus": true }),
-      !!workspaces?.length && workbenchButton(t("openDirect"), { type: "submit", className: "bureau-button-primary", disabled: !selection || pending }))))
+      (nativeRetry || !!workspaces?.length) && workbenchButton(t(nativeRetry || retryingWorkspace ? "retry" : "openDirect"),
+        { type: "submit", className: "bureau-button-primary", disabled: (!selection && !nativeRetry) || pending }))))
 }
 
 function departmentColor(color?: string) {
@@ -341,11 +330,14 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
                       .finally(() => setToggle(undefined))
                   } }), h("span", { className: "bureau-control-note" }, t(disabled ? "disabled" : "enabled")))),
               h("td", null, h("div", { className: "bureau-employee-actions" },
-                workbenchButton(t("direct"), { className: "bureau-employee-direct", disabled: disabled || !props.openNativeSession,
+                 workbenchButton(t(rowDirect?.retry && !rowDirect.workspaces ? "retry" : "direct"),
+                   { className: "bureau-employee-direct", disabled: disabled || !props.openNativeSession,
                   "aria-disabled": (busy || direct.attempt?.pending) || undefined,
                   onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
                     if (busy || direct.attempt?.pending) return
-                    clearFeedback(); void direct.run({ rowId, employee, trigger: event.currentTarget })
+                     clearFeedback()
+                     if (rowDirect?.retry && !rowDirect.workspaces) direct.retry()
+                     else void direct.run({ rowId, employee, trigger: event.currentTarget })
                   } }),
                 h(MoreMenu, { label: t("moreEmployee", { name }), open: menuRow === rowId,
                   onOpenChange: open => setMenuRow(current => open ? rowId : current === rowId ? undefined : current),
@@ -353,12 +345,14 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
                      { label: t("roomSessions"), onSelect: trigger => open({ kind: "edit", employee, trigger, focusTasks: true }),
                        disabled: busy || direct.attempt?.pending },
                      { label: t("remove"), onSelect: deleting, danger: true, disabled: busy || direct.attempt?.pending }] })),
-              rowDirect && !rowDirect.workspaces && (rowDirect.pending
-                ? h("span", { role: "status", className: "bureau-control-note bureau-employee-direct-pending" }, t("openingDirect"))
-                : employeeError(t, rowDirect.error))))
+               rowDirect && !rowDirect.workspaces && h(React.Fragment, null,
+                 rowDirect.pending && h("span", { role: "status", className: "bureau-control-note bureau-employee-direct-pending" }, t("openingDirect")),
+                 employeeError(t, rowDirect.error))))
           }))))),
-    direct.attempt?.workspaces && h(DirectDialog, { attempt: direct.attempt, t, close: direct.clear,
-      returnFocus: restore(direct.attempt.trigger), confirm: id => { if (direct.attempt) void direct.run(direct.attempt, id) } }),
+    direct.attempt?.workspaces && h(DirectDialog, { attempt: direct.attempt, t, close: direct.clear, retry: direct.retry,
+      returnFocus: restore(direct.attempt.trigger), confirm: workspaceId => {
+        if (direct.attempt) void direct.run(direct.attempt, { employeeId: direct.attempt.employee.id, workspaceId })
+      } }),
     snapshot && editor && editor.kind !== "delete" && h(EmployeeEditor,
        { snapshot, employee: editor.kind === "edit" ? editor.employee : undefined, t, busy, writeError, mutate, close,
          returnFocus: restore(editor.trigger), focusTasks: editor.kind === "edit" && !!editor.focusTasks, openNativeSession: props.openNativeSession }),

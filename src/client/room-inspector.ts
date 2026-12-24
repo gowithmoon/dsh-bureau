@@ -39,15 +39,16 @@ function InspectorProgress({ label, progress, t, date, language }: {
     progress && h("p", { className: "bureau-room-progress-updated" }, t("roomProgressUpdated", { time: date.format(progress.updatedAt) })))
 }
 
-export function RoomInspector({ id, detail, labels, t, language, shown, dismiss, busy, mutationFailed, archive, restore }: {
+export function RoomInspector({ id, detail, labels, t, language, shown, dismiss, busy, archivePending, mutationFailed, archive, restore }: {
   id: string; detail: RoomDetails; labels: Labels; t: Translate; language: string
-  shown: boolean; dismiss(): void; busy: boolean; mutationFailed: boolean; archive(): void; restore(): void
+  shown: boolean; dismiss(): void; busy: boolean; archivePending: boolean; mutationFailed: boolean; archive(): void; restore(): void
 }) {
   const { room, participants } = detail
   const [confirming, confirm] = React.useState(false)
   const archiveButton = React.useRef<HTMLButtonElement>(null)
   const cancelButton = React.useRef<HTMLButtonElement>(null)
   const closeButton = React.useRef<HTMLButtonElement>(null)
+  const confirmation = React.useRef<HTMLDivElement>(null)
   const restoreArchiveFocus = React.useRef(false)
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
   React.useLayoutEffect(() => {
@@ -57,22 +58,27 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
     target.current?.focus()
   }, [confirming])
   React.useLayoutEffect(() => { if (shown) closeButton.current?.focus() }, [shown])
-  function setConfirmation(value: boolean) {
+  const setConfirmation = React.useCallback((value: boolean) => {
     restoreArchiveFocus.current = true
     confirm(value)
-  }
+  }, [])
+  React.useEffect(() => {
+    if (!confirming || room.archived) return
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !confirmation.current?.getClientRects().length) return
+      // This stays the topmost layer even if the user tabs or clicks out of it.
+      event.preventDefault()
+      event.stopPropagation()
+      if (!archivePending) setConfirmation(false)
+    }
+    window.addEventListener("keydown", escape, true)
+    return () => window.removeEventListener("keydown", escape, true)
+  }, [confirming, room.archived, archivePending, setConfirmation])
   function close() {
     confirm(false)
     dismiss()
   }
-  return h("aside", { id, className: "bureau-room-inspector", "aria-label": t("roomDetails"), "data-bureau-room-inspector": shown,
-    onKeyDown: (event: React.KeyboardEvent) => {
-      if (event.key !== "Escape") return
-      if (confirming || shown) { event.preventDefault(); event.stopPropagation() }
-      if (confirming) { if (!busy) setConfirmation(false) }
-      else if (shown) close()
-    },
-  },
+  return h("aside", { id, className: "bureau-room-inspector", "aria-label": t("roomDetails"), "data-bureau-room-inspector": shown },
   h("header", { className: "bureau-room-inspector-header" }, h("h2", null, t("roomDetails")),
     h("button", { type: "button", ref: closeButton, className: "bureau-button", "aria-label": t("roomCloseDetails"), onClick: close },
       h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
@@ -91,14 +97,14 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
       h("dt", null, t("roomCreatedAt")), h("dd", null, h("time", { dateTime: new Date(room.createdAt).toISOString() }, date.format(room.createdAt))))),
   h("footer", { className: "bureau-room-inspector-panel bureau-room-inspector-end" },
     room.archived ? h("button", { type: "button", className: "bureau-button", disabled: busy, onClick: restore }, t("roomRestore"))
-      : confirming ? h("div", { className: "bureau-room-archive-confirm", role: "group", "aria-label": t("roomArchiveConfirm") },
+      : confirming ? h("div", { ref: confirmation, className: "bureau-room-archive-confirm", role: "group", "aria-label": t("roomArchiveConfirm") },
         h("p", null, t("roomArchiveExplanation", labels)),
         h("div", null,
-          h("button", { ref: cancelButton, className: "bureau-button", type: "button", "aria-disabled": busy || undefined,
-            onClick: () => { if (!busy) setConfirmation(false) } }, t("roomCancel")),
+          h("button", { ref: cancelButton, className: "bureau-button", type: "button", "aria-disabled": archivePending || undefined,
+            onClick: () => { if (!archivePending) setConfirmation(false) } }, t("roomCancel")),
           h("button", { className: "bureau-button bureau-room-danger", type: "button", "aria-disabled": busy || undefined,
             onClick: () => { if (!busy) archive() } }, t("roomArchiveConfirm"))))
-        : h("button", { ref: archiveButton, type: "button", className: "bureau-button bureau-room-archive", disabled: busy,
-          onClick: () => setConfirmation(true) }, t("roomArchive")),
+        : h("button", { ref: archiveButton, type: "button", className: "bureau-button bureau-room-archive", "aria-disabled": busy || undefined,
+          onClick: () => { if (!busy) setConfirmation(true) } }, t("roomArchive")),
     mutationFailed && h("p", { className: "bureau-room-list-note", role: "alert" }, t("failed"))))
 }
