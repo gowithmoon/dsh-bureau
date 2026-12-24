@@ -31,13 +31,45 @@ it("keeps the message and structured mention on length rejection, and clears the
   ])
 })
 
+it.each([
+  [403, "forbidden", "messageForbidden"],
+  [404, "unknown_room", "messageUnknownRoom"],
+  [422, "message_too_long", "messageTooLong"],
+  [422, "room_archived", "messageRoomArchived"],
+  [422, "invalid_input", "messageInvalidInput"],
+  [422, "not_participant", "messageNotParticipant"],
+  [422, "unknown_caller", "messageUnknownCaller"],
+  [422, "disabled_employee", "messageDisabledEmployee"],
+  [503, "operation_failed", "messageOperationFailed"],
+  [422, "unrecognized_code", "messageRejected"],
+])("shows the reason for HTTP %i %s and keeps the draft and mention", async (status, code, error) => {
+  const draft = { text: "@Lin release", mentions: [{ id: "employee-1", start: 0, end: 4 }] }
+  const post = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code }, { status }))
+
+  expect(await sendRoomDraft(new URL("https://bureau.test/api/bureau/rooms"), "room-1", draft,
+    new AbortController().signal, post)).toEqual({ draft, error })
+})
+
+it.each([
+  ["an HTML error page", "<html>Unavailable</html>", 503],
+  ["an invalid success response", "<html>Sign in</html>", 200],
+  ["a response without a receipt", "{}", 201],
+  ["an error response without a code", "{}", 422],
+])("leaves saving unconfirmed for %s and keeps the draft and mention", async (_reason, body, status) => {
+  const draft = { text: "@Lin release", mentions: [{ id: "employee-1", start: 0, end: 4 }] }
+  const post = vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status }))
+
+  expect(await sendRoomDraft(new URL("https://bureau.test/api/bureau/rooms"), "room-1", draft,
+    new AbortController().signal, post)).toEqual({ draft, error: "messageSendFailed" })
+})
+
 it("keeps selected mentions across adjacent punctuation and does not send manually typed lookalikes", async () => {
   const selected = { text: "@安 @Lin", mentions: [{ id: "an", start: 0, end: 2 }] }
   const draft = editRoomDraft(selected, "@安，@Lin", { text: selected.text, start: 2, end: 3, kind: "insertText" })
   const room = { archived: false, participantIds: ["an", "lin"] }
   const employees = [{ id: "an", disabled: false }, { id: "lin", disabled: false }]
   expect(previewRoomWake(room, draft.mentions.map(item => item.id), employees)).toEqual({ targets: ["an"], disabled: [] })
-  const post = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}, { status: 201 }))
+  const post = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ messageId: "msg-1", seq: 1 }, { status: 201 }))
   await sendRoomDraft(new URL("https://bureau.test/api/bureau/rooms"), "room-1", draft, new AbortController().signal, post)
   expect(JSON.parse(String(post.mock.calls[0]?.[1]?.body))).toEqual({ action: "send", roomId: "room-1", content: "@安，@Lin", mentions: ["an"] })
   expect(editRoomDraft(draft, "@安全，@Lin", { text: draft.text, start: 2, end: 2, kind: "insertText" }).mentions).toEqual([])

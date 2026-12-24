@@ -19,9 +19,9 @@ export interface RoomThreadMemory {
   scroll?: { top: number; atEnd: boolean }
 }
 
-export function RoomMessages({ detail, labels, t, language, activity, visible, memory, directory }: {
+export function RoomMessages({ detail, labels, t, language, activity, visible, memory, directory, onArchived }: {
   detail: RoomDetails; labels: Labels; t: Translate; language: string; activity: number
-  visible: boolean; memory: RoomThreadMemory; directory?: DirectorySnapshot
+  visible: boolean; memory: RoomThreadMemory; directory?: DirectorySnapshot; onArchived(): void
 }) {
   const { room, participants, wakeWarnings } = detail
   const [history, setHistory] = React.useState(memory.history)
@@ -94,7 +94,7 @@ export function RoomMessages({ detail, labels, t, language, activity, visible, m
         : h(EmptyState, { className: "bureau-room-messages-empty", message: t("messagesEmpty") }))),
     !!wakeWarnings?.length && h("div", { className: "bureau-room-warnings" }, wakeWarnings.map(({ target, code }) =>
       h("p", { key: target, role: "alert" }, t(`message_${code}`, { target: knownPeople.get(target) ?? target })))),
-    !room.archived && h(RoomComposer, { detail, labels, t, language, directory, memory, onSent: refresh }))
+    h(RoomComposer, { detail, labels, t, language, directory, memory, onSent: refresh, onArchived }))
 }
 
 function MessageTimeline({ messages, participants, peopleNames, directory, labels, t, language }: {
