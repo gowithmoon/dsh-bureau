@@ -1,7 +1,8 @@
 import * as React from "react"
 import type { Labels } from "../shared/coordinator.js"
-import { roomsPath, type MessagePage, type ProgressCard, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
+import { maxMessageChars, roomsPath, type MessagePage, type ProgressCard, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
+import { sendRoomDraft, type Draft, type SendError } from "./room-send.js"
 
 const h = React.createElement
 export const progressStyles = `
@@ -42,8 +43,6 @@ async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq:
 }
 
 interface History { messages: RoomMessage[]; older: boolean }
-interface Mention { id: string; start: number; end: number }
-interface Draft { text: string; mentions: Mention[] }
 interface Edit { text: string; start: number; end: number; kind: string }
 function editDraft(previous: Draft, text: string, edit: Edit | undefined): Draft {
   if (!edit || edit.text !== previous.text) return { text, mentions: [] }
@@ -103,7 +102,8 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     nextCaret.current = undefined
   }, [draft])
   const [sending, setSending] = React.useState(false)
-  const [sendFailed, setSendFailed] = React.useState(false)
+  const [sendError, setSendError] = React.useState<SendError>()
+  const messageLimitId = React.useId()
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
   const pendingHistory = React.useRef<AbortController | undefined>(undefined)
   const pendingSend = React.useRef<AbortController | undefined>(undefined)
@@ -154,18 +154,15 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     event.preventDefault()
     if (room.archived || pendingSend.current || !draft.text.trim()) return
     const controller = new AbortController()
-    pendingSend.current = controller; setSending(true); setSendFailed(false)
+    pendingSend.current = controller; setSending(true); setSendError(undefined)
     try {
-      const response = await fetch(new URL(roomsPath, document.baseURI), {
-        method: "POST", credentials: "same-origin", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
-        headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" },
-        body: JSON.stringify({ action: "send", roomId: room.id, content: draft.text,
-          mentions: [...new Set(draft.mentions.map(mention => mention.id))] }),
-      })
-      if (!response.ok) throw new Error("Send failed")
-      if (!controller.signal.aborted) { setDraft({ text: "", mentions: [] }); setCaret(undefined); refresh() }
-    } catch { if (!controller.signal.aborted) setSendFailed(true) }
-    finally { pendingSend.current = undefined; if (!controller.signal.aborted) setSending(false) }
+      const result = await sendRoomDraft(new URL(roomsPath, document.baseURI), room.id, draft,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
+      if (!controller.signal.aborted) {
+        if (result.error) setSendError(result.error)
+        else { setDraft(result.draft); setCaret(undefined); refresh() }
+      }
+    } finally { pendingSend.current = undefined; if (!controller.signal.aborted) setSending(false) }
   }
 
   const targets = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
@@ -178,7 +175,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     const value = `@${name}`
     const updated = editDraft(draft, draft.text.slice(0, mentionStart) + value + " " + draft.text.slice(caret),
       { text: draft.text, start: mentionStart, end: caret, kind: "insertText" })
-    if (updated.text.length > 32_000) return
+    if (updated.text.length > maxMessageChars) return
     setDraft({ text: updated.text, mentions: [...updated.mentions, { id, start: mentionStart, end: mentionStart + value.length }] })
     nextCaret.current = mentionStart + value.length + 1
     setCaret(undefined)
@@ -193,7 +190,8 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     history && (history.messages.length ? h("ol", { className: "bureau-message-list" }, history.messages.map(message => h("li", {
       key: message.id, className: message.kind === "error" ? "bureau-message-error" : undefined,
     },
-      h("strong", null, author(message)), message.senderDeleted && ` (${t("messageDeleted")})`,
+      h("strong", null, author(message)), message.senderDeleted ? ` (${t("messageDeleted")})`
+        : message.senderTitle && ` · ${message.senderTitle}`,
       message.kind === "report" && ` · ${labels.report}`,
       message.kind === "error" && h("strong", null, ` · ${t("message_error")}`),
       h("time", { dateTime: new Date(message.createdAt).toISOString() }, date.format(message.createdAt)),
@@ -203,7 +201,8 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
       : t(`message_${code}`, { target: targets.find(item => item.id === target)?.name ?? target }))),
     h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
       room.archived && h("p", null, t("roomArchiveReadOnly", { room: labels.room })),
-      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending || room.archived,
+      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: maxMessageChars, value: draft.text, disabled: sending || room.archived,
+        "aria-describedby": room.archived ? undefined : messageLimitId,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
           const edit = currentEdit.current
           currentEdit.current = undefined
@@ -215,9 +214,10 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
         },
         onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => { if (event.key === "Escape") setCaret(undefined) },
       })),
+      !room.archived && h("small", { id: messageLimitId }, t("messageLimit", { limit: maxMessageChars.toLocaleString(language) })),
       !room.archived && !!options.length && h("ul", { className: "bureau-mentions", "aria-label": t("messageMention") }, options.map(item => h("li", { key: item.id },
         h("button", { type: "button", disabled: sending, onClick: () => insertMention(item.id, item.name) },
           `@${item.name}`, [item.title, ...item.departments].filter(Boolean).map(value => ` · ${value}`).join(""))))),
       h("button", { type: "submit", disabled: sending || room.archived || !draft.text.trim() }, t("messageSend")),
-      !room.archived && sendFailed && h("p", { role: "alert" }, t("messageSendFailed"))))
+      !room.archived && sendError && h("p", { role: "alert" }, t(sendError, { limit: maxMessageChars.toLocaleString(language) }))))
 }

@@ -86,6 +86,8 @@
     "message_error": "出错",
     "messageDeleted": "已删除",
     "messageDraft": "消息内容",
+    "messageLimit": "最多 {limit} 字符。",
+    "messageTooLong": "消息超过 {limit} 字符，请缩短后重试。",
     "messageSend": "发送",
     "messageMention": "提及参与者",
     "messageSendFailed": "未能确认消息已保存。请先查看消息历史，再决定是否重试。",

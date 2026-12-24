@@ -1,6 +1,7 @@
 export const roomsPath = "/api/bureau/rooms"
 export const roomEventsPath = `${roomsPath}/events`
 export const sessionProgressPath = `${roomsPath}/session-progress`
+export const maxMessageChars = 32_000
 export interface Room {
   id: string
   title: string
@@ -33,7 +34,7 @@ export interface SessionProgress {
 export interface RoomMessage {
   id: string; seq: number; createdAt: number
   senderKind: "user" | "coordinator" | "employee" | "system"
-  senderEmployeeId?: string; senderName?: string; senderDeleted?: boolean
+  senderEmployeeId?: string; senderName?: string; senderTitle?: string; senderDeleted?: boolean
   kind: "text" | "report" | "system" | "error"
   content: string; mentions: string[]
 }
