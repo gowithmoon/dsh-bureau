@@ -1,3 +1,39 @@
+// Generate the same feedback primitives for each mounting surface without styling the other one.
+export const bureauFeedbackStyles = (scope: ".bureau-workbench" | ".bureau-progress-tab") => `
+${scope} .bureau-button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  cursor: pointer;
+}
+${scope} .bureau-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+${scope} .bureau-button:is(:disabled, [aria-disabled=true]) { opacity: .65; cursor: default; }
+${scope} .bureau-page-loading { margin: 20px 24px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13); }
+${scope} .bureau-page-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 20px 24px;
+  padding: 10px 14px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+}
+`
+
 // Mounted once by the Bureau page; migrated views can share these scoped primitives.
 export const bureauStyles = `
 .bureau-workbench {
@@ -51,29 +87,13 @@ export const bureauStyles = `
   outline-offset: 2px;
 }
 .bureau-workbench .bureau-section-tab:focus-visible { outline-offset: -4px; }
-.bureau-workbench .bureau-button {
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 4px 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xs-13);
-  cursor: pointer;
-}
-.bureau-workbench .bureau-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+${bureauFeedbackStyles(".bureau-workbench")}
 .bureau-workbench .bureau-button-primary, .bureau-workbench .bureau-button-primary:hover {
   border-color: transparent;
   background: var(--dsw-alias-button-primary-fill);
   color: var(--dsw-alias-bg-base);
 }
 .bureau-workbench .bureau-button-primary:hover { opacity: .86; }
-.bureau-workbench .bureau-button:is(:disabled, [aria-disabled=true]) { opacity: .65; cursor: default; }
 .bureau-workbench .bureau-input {
   box-sizing: border-box;
   width: 100%;
@@ -87,21 +107,6 @@ export const bureauStyles = `
 }
 .bureau-workbench .bureau-input:focus { border-color: var(--dsw-alias-border-selected); }
 .bureau-workbench .bureau-input[aria-invalid] { border-color: var(--dsw-alias-state-error-primary); }
-.bureau-page-loading { margin: 20px 24px; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xs-13); }
-.bureau-page-alert {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  margin: 20px 24px;
-  padding: 10px 14px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-interactive-bg-hover-danger);
-  color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xs-13);
-}
 .bureau-inline-status { margin: 0; font: var(--dsw-font-xs-13); color: var(--dsw-alias-label-secondary); }
 .bureau-inline-status:not(:empty) { margin-block-start: 12px; }
 
