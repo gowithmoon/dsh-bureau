@@ -22,6 +22,8 @@ async function request<T>(signal: AbortSignal, options: { id?: string; includeAr
 interface Props {
   labels: Labels; t: Translate; language: string; snapshot: CoordinatorSnapshot
   initialRoomId?: string
+  roomId?: string; selectRoom(id: string | undefined): void
+  includeArchived: boolean; showArchived(value: boolean): void
   open(id: string, signal: AbortSignal): Promise<void>
 }
 
@@ -38,10 +40,8 @@ export const roomStyles = `
 `
 
 export function RoomPanel(props: Props) {
-  const { labels, t, language } = props
+  const { labels, t, language, roomId: selected, selectRoom: select, includeArchived, showArchived } = props
   const [rooms, setRooms] = React.useState<Room[]>()
-  const [selected, select] = React.useState(props.initialRoomId)
-  const [includeArchived, showArchived] = React.useState(false)
   const [loadedFilter, setLoadedFilter] = React.useState<boolean>()
   const [announcement, announce] = React.useState("")
   const filter = React.useRef<HTMLInputElement>(null)
@@ -72,6 +72,9 @@ export function RoomPanel(props: Props) {
   const atRequestedRoom = selected !== undefined && selected === props.initialRoomId
   const missing = atRequestedRoom && loadedFilter === includeArchived && !selectedExists
   const id = selectedExists ? selected : atRequestedRoom ? undefined : visible?.[0]?.id
+  React.useEffect(() => {
+    if (selected === undefined && id !== undefined && loadedFilter === includeArchived) select(id)
+  }, [selected, id, loadedFilter, includeArchived, select])
   function updateRoom(updated: Room, action: RoomAction["action"]) {
     setRooms(current => current?.map(item => item.id === updated.id ? { ...item, ...updated } : item))
     if (action !== "rename") announce(t(action === "archive" ? "roomArchivedFeedback" : "roomRestoredFeedback", { title: updated.title }))
