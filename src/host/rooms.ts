@@ -45,12 +45,14 @@ export type RoomWake = {
 }
 export type { WakeWarning } from "../shared/rooms.js"
 interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
-interface RoomSession { roomId: string; employeeId: string; sessionId: string }
+interface RoomSession { roomId: string; employeeId: string; sessionId: string; initialSessionId?: string }
 function decodeSession(value: unknown): RoomSession {
   const v = value as Partial<RoomSession> | null
-  if (!v || !isId(v.roomId) || !isId(v.employeeId) || !isId(v.sessionId)) throw new StorageError("storage_invalid")
+  if (!v || !isId(v.roomId) || !isId(v.employeeId) || !isId(v.sessionId) ||
+    (v.initialSessionId !== undefined && !isId(v.initialSessionId))) throw new StorageError("storage_invalid")
   return v as RoomSession
 }
+const bindingKey = (binding: RoomSession) => binding.initialSessionId ?? binding.sessionId
 const cursorKey = (roomId: string, sessionId: string) => Buffer.from(JSON.stringify([roomId, sessionId])).toString("base64url")
 function steps(value: unknown): ProgressCard["steps"] {
   if (!Array.isArray(value) || value.length > 20) throw new RoomError("invalid_input")
@@ -134,10 +136,12 @@ export function createRooms(deps: Dependencies) {
   const progress = deps.storage.table("progress", decodeProgress)
   function taskRecords() {
     const pairs = new Set<string>()
+    const identities = new Set<string>()
     return sessions.entries().map(([key, binding]) => {
       const pair = JSON.stringify([binding.roomId, binding.employeeId])
-      if (key !== binding.sessionId || pairs.has(pair)) throw new StorageError("storage_invalid")
+      if (key !== bindingKey(binding) || pairs.has(pair) || identities.has(binding.sessionId)) throw new StorageError("storage_invalid")
       pairs.add(pair)
+      identities.add(binding.sessionId)
       return binding
     })
   }
@@ -154,8 +158,8 @@ export function createRooms(deps: Dependencies) {
   }
   async function dropTask(binding: RoomSession) {
     await memberHistory(deps.storage).put(binding.sessionId, true)
-    await cursors.delete(cursorKey(binding.roomId, binding.sessionId))
-    await sessions.delete(binding.sessionId)
+    await cursors.delete(cursorKey(binding.roomId, bindingKey(binding)))
+    await sessions.delete(bindingKey(binding))
     deps.onTaskRemoved?.(binding.sessionId)
   }
   const readProgress = (roomId: string) => progress.get(roomId) ?? null
@@ -191,7 +195,8 @@ export function createRooms(deps: Dependencies) {
     if (employee?.id !== binding.employeeId || !room.participantIds.includes(employee.id) || await deps.isDirect?.(sessionId))
       throw new RoomError("forbidden")
     if (employee.disabled) throw new RoomError("disabled_employee")
-    return { room, sessionId, author: { senderKind: "employee", senderEmployeeId: employee.id, senderName: employee.name } as const }
+    return { room, sessionId, cursorSessionId: bindingKey(binding),
+      author: { senderKind: "employee", senderEmployeeId: employee.id, senderName: employee.name } as const }
   }
   function withAuthors(page: MessagePage): MessagePage {
     return { ...page, messages: page.messages.map(item => item.senderEmployeeId
@@ -310,7 +315,7 @@ export function createRooms(deps: Dependencies) {
     notifyTaskError: (roomId: string, employeeId: string, reason: "session_unavailable") =>
       membership(async () => saveTaskError(roomId, employeeId, reason)).then(result => result && scheduleDelivery(result)),
     notifyTaskTurnFailure: (sessionId: string, turn: number, code: unknown) => membership(async () => {
-      const binding = await verifiedTask(sessions.get(sessionId))
+      const binding = await verifiedTask(taskRecords().find(row => row.sessionId === sessionId))
       if (binding?.sessionId !== sessionId) return
       const reason = (() => {
         // Provider messages (and even unknown codes) may contain arbitrary sensitive material.
@@ -337,7 +342,7 @@ export function createRooms(deps: Dependencies) {
     async taskSession(sessionId: string) {
       // DSH awaits agent/created while a direct open can hold its queue.
       // Unbound agents have no task scope to restore; do not wait for directory deletion.
-      if (!sessions.get(sessionId)) return
+      if (!sessions.get(sessionId) && !sessions.entries().some(([, binding]) => binding.sessionId === sessionId)) return
       return membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId)))
     },
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
@@ -360,20 +365,28 @@ export function createRooms(deps: Dependencies) {
       deps.onChange?.(room.id)
       return { roomId: card.roomId, updatedAt: card.updatedAt }
     }),
-    bindRoomSession: (roomId: string, employeeId: string, sessionId: string) => membership(async () => {
+    bindRoomSession: (roomId: string, employeeId: string, sessionId: string, replaces?: string) => membership(async () => {
       const room = find(roomId)
       assertEditable(room)
       if (!room.participantIds.includes(employeeId)) throw new RoomError("forbidden")
       eligible([employeeId])
       if (!isId(sessionId) || await otherRole(sessionId)) throw new RoomError("invalid_input")
-      const existing = taskRecords().find(item => item.sessionId === sessionId ||
-        (item.roomId === roomId && item.employeeId === employeeId))
-      if (existing && (existing.roomId !== roomId || existing.employeeId !== employeeId || existing.sessionId !== sessionId))
+      const records = taskRecords()
+      const existing = records.find(item => item.roomId === roomId && item.employeeId === employeeId)
+      if (replaces === undefined && existing?.sessionId === sessionId) return
+      if (existing?.sessionId !== replaces || records.some(item => item.sessionId === sessionId || bindingKey(item) === sessionId))
         throw new RoomError("forbidden")
-      if (!existing) {
+      if (existing) {
+        // Mark former membership first; an active binding still takes precedence.
+        // Publish with one record overwrite, leaving the read cursor at its stable address.
+        const key = bindingKey(existing)
+        await memberHistory(deps.storage).put(existing.sessionId, true)
+        await sessions.put(key, { roomId, employeeId, sessionId, initialSessionId: key })
+        deps.onTaskRemoved?.(existing.sessionId)
+      } else {
         await sessions.put(sessionId, { roomId, employeeId, sessionId })
-        deps.onChange?.(roomId)
       }
+      deps.onChange?.(roomId)
     }),
     postUserMessage: (roomId: unknown, input: MessageInput) =>
       run(async () => post(find(roomId), input, { senderKind: "user" })).then(notify),
@@ -393,13 +406,13 @@ export function createRooms(deps: Dependencies) {
         : deps.messages.page(room.id, "after", integer(afterSeq, 0, 0, Number.MAX_SAFE_INTEGER), limit))
     }),
     readRoom: (caller: unknown, roomId: unknown, input: { afterSeq?: unknown; limit?: unknown }) => membership(async () => {
-      const { room, sessionId } = await roomCaller(caller, roomId)
-      const key = cursorKey(room.id, sessionId)
+      const { room, sessionId, cursorSessionId = sessionId } = await roomCaller(caller, roomId)
+      const key = cursorKey(room.id, cursorSessionId)
       const automatic = input.afterSeq === undefined
       const afterSeq = automatic ? cursors.get(key)?.lastReadSeq ?? 0 : integer(input.afterSeq, 0, 0, Number.MAX_SAFE_INTEGER)
       const page = deps.messages.page(room.id, "after", afterSeq, integer(input.limit, 50, 1, 100))
       const nextAfterSeq = page.messages.at(-1)?.seq ?? afterSeq
-      if (automatic && nextAfterSeq > afterSeq) await cursors.put(key, { roomId: room.id, sessionId, lastReadSeq: nextAfterSeq })
+      if (automatic && nextAfterSeq > afterSeq) await cursors.put(key, { roomId: room.id, sessionId: cursorSessionId, lastReadSeq: nextAfterSeq })
       return { ...details(room), ...withAuthors(page), nextAfterSeq }
     }),
     requireCoordinator,
