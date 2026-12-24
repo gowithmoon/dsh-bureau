@@ -1,18 +1,12 @@
 import * as React from "react"
 import type en from "../../locale/en.json"
-import { coordinatorPath, labelKeys, labelLimit, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
+import { labelKeys, labelLimit, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
+import { coordinatorRequest } from "./coordinator-request.js"
+
+export { coordinatorRequest } from "./coordinator-request.js"
 
 const h = React.createElement
 export type Translate = (key: keyof typeof en.panel, vars?: Record<string, string | number>) => string
-export async function coordinatorRequest<T>(signal: AbortSignal, action?: object): Promise<T> {
-  const response = await fetch(new URL(coordinatorPath, document.baseURI), {
-    credentials: "same-origin", cache: "no-store", signal,
-    ...(action && { method: "POST", headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" }, body: JSON.stringify(action) }),
-  })
-  const value = await response.json()
-  if (!response.ok) throw new Error(typeof value?.code === "string" ? value.code : "operation_failed")
-  return value
-}
 
 function useRequest(t: Translate) {
   const active = React.useRef<AbortController | null>(null)
