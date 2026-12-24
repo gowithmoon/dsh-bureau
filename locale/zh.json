@@ -91,6 +91,7 @@
     "progressUnrelated": "当前会话未关联{room}。",
     "progressNoRooms": "当前会话没有未归档的{room}。",
     "progressOpenRoom": "在 Bureau 打开{room}「{title}」",
+    "progressCompleted": "已完成 {done} 步，共 {total} 步",
     "progressToggleRoom": "展开或折叠「{title}」的{progress}",
     "progressOpenFailed": "无法在 Bureau 中打开{room}。",
     "progressRoomUnavailable": "此{room}已不在当前列表中。",

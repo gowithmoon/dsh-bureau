@@ -91,6 +91,7 @@
     "progressUnrelated": "This conversation is not linked to any {room}.",
     "progressNoRooms": "No active {room} are linked to this conversation.",
     "progressOpenRoom": "Open {title} in Bureau ({room})",
+    "progressCompleted": "{done} of {total} steps completed",
     "progressToggleRoom": "Toggle {progress} for {title}",
     "progressOpenFailed": "Could not open {room} in Bureau.",
     "progressRoomUnavailable": "The requested item is no longer in the {room} list.",
