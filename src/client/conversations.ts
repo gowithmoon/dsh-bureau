@@ -35,6 +35,12 @@ function ConversationIcon({ kind }: { kind: "open" | "plus" }) {
   h("path", { d: kind === "plus" ? "M8 3v10M3 8h10" : "M8.5 3H13v4.5M13 3 7 9m4.5 0v4h-9V4h4" }))
 }
 
+function ArchivedRoomIcon({ label }: { label: string }) {
+  return h("svg", { width: 12, height: 12, viewBox: "0 0 24 24", role: "img", "aria-label": label, fill: "none",
+    stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round" },
+  h("rect", { x: 3.5, y: 4.5, width: 17, height: 4.5, rx: 1 }), h("path", { d: "M5 9v10h14V9M10 13h4" }))
+}
+
 function WorkspacePicker({ workspaces, path, setPath, busy, t, onShow, onCreate }: {
   workspaces: readonly Workspace[]; path: string; setPath(path: string): void; busy: boolean; t: Translate
   onShow(): void; onCreate(path: string, close: () => void): void
@@ -127,7 +133,7 @@ export function ConversationPanel({ snapshot, labels, t, language, open, openRoo
           refresh()
           await openSession(sessionId, signal)
         }) })),
-    request.error && (retrySession ? h(PageLoadFailure, { message: request.error, retryLabel: t("retry"), busy: request.busy,
+    request.error && (retrySession && request.errorCode !== "session_not_found" ? h(PageLoadFailure, { message: request.error, retryLabel: t("retry"), busy: request.busy,
       retry: () => void request.run(signal => openSession(retrySession, signal)) })
       : h("p", { className: "bureau-page-alert", role: "alert" }, request.error)),
     snapshot.conversations.length === 0 ? h("div", { className: "bureau-conversation-empty" }, avatar,
@@ -148,8 +154,9 @@ export function ConversationPanel({ snapshot, labels, t, language, open, openRoo
             const step = room.progressSummary?.current
             return h("li", { key: room.id }, h("button", { type: "button", className: "bureau-conversation-room",
               onClick: () => openRoom(room.id) },
-            step && h(StepIcon, { status: step.status, label: t(`progress_${step.status}`) }),
-            h("span", null, room.title), room.archived && h("small", null, t("roomArchived"))))
+             room.archived ? h(ArchivedRoomIcon, { label: t("roomArchived") })
+               : step && h(StepIcon, { status: step.status, label: t(`progress_${step.status}`) }),
+             h("span", null, room.title)))
           })) : null)
       }))))
 }

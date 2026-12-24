@@ -4,6 +4,7 @@ import type { DirectorySnapshot } from "../shared/directory.js"
 import { maxMessageChars, roomsPath, type RoomDetails } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import type { RoomThreadMemory } from "./room-activity.js"
+import { RoomAvatar } from "./room-avatar.js"
 import { previewRoomWake, roomMentionQuery } from "./room-message-view.js"
 import { useRoomEscapeLayer } from "./room-escape-context.js"
 import { editRoomDraft, sendRoomDraft, type Draft, type DraftEdit, type SendError } from "./room-send.js"
@@ -52,7 +53,7 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
 
   function updateDraft(next: Draft) { memory.draft = next; setDraft(next) }
   function closeOptions() { setCaret(undefined); setHighlight(-1) }
-  const people = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
+  const people: RoomDetails["participants"] = [{ id: "coordinator", name: labels.coordinator, title: "", departments: [] }, ...participants]
   const peopleNames = new Map(people.map(person => [person.id, person.name]))
   const statuses = new Map(directory?.employees.map(person => [person.id, person.disabled]))
   const mentions = draft.mentions.map(({ id }) => id)
@@ -126,8 +127,10 @@ export function RoomComposer({ detail, labels, t, language, directory, memory, o
       options.map((person, index) => h("li", { key: person.id, id: optionId(index), role: "option", "aria-selected": index === active },
         h("button", { type: "button", tabIndex: -1, onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => event.preventDefault(),
           onClick: () => insertMention(person.id, person.name) },
-        h("strong", null, `@${person.name}`),
-        h("span", null, [person.title, ...person.departments, statuses.get(person.id) ? t("messageDisabled") : ""].filter(Boolean).join(" · ")))))),
+         h(RoomAvatar, { name: person.name, kind: person.id === "coordinator" ? "coordinator" : "employee", color: person.color }),
+         h("strong", null, `@${person.name}`),
+         h("span", { className: "bureau-room-mention-meta" },
+           [person.title, ...person.departments, statuses.get(person.id) ? t("messageDisabled") : ""].filter(Boolean).join(" · ")))))),
     h("textarea", { ref: input, rows: 3, value: draft.text, readOnly: sending, "aria-label": t("messageDraft"),
       "aria-describedby": visibleError ? `${hintId} ${errorId}` : hintId, "aria-invalid": overLimit || undefined,
       "aria-autocomplete": "list", "aria-controls": options.length ? listId : undefined,

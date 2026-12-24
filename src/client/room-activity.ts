@@ -3,11 +3,11 @@ import type { Labels } from "../shared/coordinator.js"
 import type { DirectorySnapshot } from "../shared/directory.js"
 import { roomsPath, type MessagePage, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
+import { RoomAvatar } from "./room-avatar.js"
 import { RoomComposer } from "./room-composer.js"
 import { groupRoomMessages, splitRoomMentions } from "./room-message-view.js"
 import type { Draft } from "./room-send.js"
 import { PageLoadFailure, PageLoading } from "./page-status.js"
-import { SessionRoleIcon } from "./session-roles.js"
 
 const h = React.createElement
 interface History { messages: RoomMessage[]; older: boolean }
@@ -136,15 +136,21 @@ function MessageTimeline({ messages, participants, peopleNames, labels, t, langu
         mention ? h("mark", { key: index, className: "bureau-room-mention" }, text) : text)
       if (kind === "system") return h("li", { key: message.id, className: "bureau-room-system-message" }, text, " ", clock)
       return h("li", { key: message.id, className: `bureau-room-message bureau-room-message-${kind}` },
-        h("span", { className: `bureau-room-avatar${coordinator ? " bureau-room-avatar-coordinator" : ""}${senderDeleted ? " bureau-room-avatar-deleted" : ""}`,
-          "aria-hidden": true, style: person?.color ? { "--bureau-room-member-color": person.color } as React.CSSProperties : undefined },
-        coordinator ? h(SessionRoleIcon, { kind: "coordinator", label: labels.coordinator, decorative: true }) : Array.from(name)[0]),
+        h(RoomAvatar, { name: senderKind === "user" ? t("messageUserAvatar") : name,
+          kind: senderKind === "system" ? undefined : senderKind, color: person?.color, deleted: senderDeleted }),
         h("div", { className: "bureau-room-message-main" },
           h("div", { className: "bureau-room-message-meta" }, h("strong", null, name),
             senderDeleted ? h("span", null, t("messageDeletedAuthor")) : (senderTitle || person?.title) && h("span", null, senderTitle || person?.title),
-            kind === "report" && h("span", { className: "bureau-room-message-badge" }, labels.report),
-            kind === "error" && h("span", { className: "bureau-room-message-badge" }, t("message_error")), clock),
+            (kind === "report" || kind === "error") && h("span", { className: "bureau-room-message-badge" },
+              h(MessageBadgeIcon, { kind }), kind === "report" ? labels.report : t("message_error")), clock),
           h("p", { className: "bureau-room-message-text" }, text)))
     }),
   ]))
+}
+
+function MessageBadgeIcon({ kind }: { kind: "report" | "error" }) {
+  return h("svg", { width: 13, height: 13, viewBox: "0 0 24 24", "aria-hidden": true, fill: "none",
+    stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round" },
+  h("path", { d: kind === "report" ? "M7 3.5h7l4 4v13H7zM14 3.5v4h4M10 12.5h5M10 16h5"
+    : "M12 4.5l8.5 15h-17zM12 10v4M12 16.8v.2" }))
 }
