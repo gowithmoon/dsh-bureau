@@ -79,7 +79,7 @@ export function SettingsPanel({ current, defaults, edits, setEdits, setLabels, t
           onClick: () => { change(key, defaults[key]); inputRefs.current[key]?.focus() } }, h(RestoreIcon)),
         error && h("p", { id: `${inputId}-error`, className: "bureau-settings-field-error", role: "status" }, t(error, { limit: labelLimit })))
     })),
-    h("aside", { className: "bureau-settings-preview", "aria-labelledby": `${id}-preview` },
+    h("aside", { className: "bureau-settings-preview", "aria-labelledby": `${id}-preview`, "aria-live": "polite" },
       h("h3", { id: `${id}-preview` }, t("labelPreview")),
       h("ul", { className: "bureau-settings-preview-tabs" }, bureauSections.map(key =>
         h("li", { key, "data-bureau-preview-current": key === "room" || undefined }, sectionLabel(key, draft, t)))),

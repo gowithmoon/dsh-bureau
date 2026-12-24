@@ -3,7 +3,7 @@ import type { Labels } from "../shared/coordinator.js"
 import { summarizeProgress } from "../shared/room-rules.js"
 import type { ProgressCard, ProgressStatus, RoomDetails } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
-import { SessionRoleIcon } from "./session-roles.js"
+import { RoomAvatar } from "./room-avatar.js"
 import { useRoomEscapeLayer } from "./room-escape-context.js"
 
 const h = React.createElement
@@ -29,7 +29,7 @@ function InspectorProgress({ label, progress, t, date, language }: {
   const totalCount = total.toLocaleString(language)
   return h("details", { className: "bureau-room-inspector-panel bureau-room-progress", open: true },
     h("summary", null, h("span", null, label),
-      h("span", { className: "bureau-room-progress-count", "aria-label": t("roomProgressCount", { done: doneCount, total: totalCount }) },
+      total > 0 && h("span", { className: "bureau-room-progress-count", "aria-label": t("roomProgressCount", { done: doneCount, total: totalCount }) },
         `${doneCount}/${totalCount}`)),
     total ? h("ol", { className: "bureau-room-progress-steps" }, progress?.steps.map((step, index) => {
       const prominent = step.status === "running" || step.status === "blocked" || step.status === "failed"
@@ -79,13 +79,12 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
         h("path", { d: marks.failed })))),
   h(InspectorProgress, { label: labels.progress, progress: detail.progress, t, date, language }),
   h("section", { className: "bureau-room-inspector-panel" }, h("h3", null, t("roomParticipants"),
-    h("span", { className: "bureau-room-progress-count" }, (participants.length + 1).toLocaleString(language))),
-    h("ul", { className: "bureau-room-people" },
-      h("li", null, h("span", { className: "bureau-room-avatar bureau-room-avatar-coordinator" },
-        h(SessionRoleIcon, { kind: "coordinator", label: labels.coordinator, decorative: true })), h("strong", null, labels.coordinator)),
-      participants.map(person => h("li", { key: person.id }, h("span", { className: "bureau-room-avatar", "aria-hidden": true,
-        style: person.color ? { "--bureau-room-member-color": person.color } as React.CSSProperties : undefined }, Array.from(person.name)[0]),
-      h("span", null, h("strong", null, person.name), person.title && h("span", { className: "bureau-room-person-title" }, person.title)))))),
+     h("span", { className: "bureau-room-progress-count" }, participants.length.toLocaleString(language))),
+     h("ul", { className: "bureau-room-people" },
+       h("li", null, h(RoomAvatar, { name: labels.coordinator, kind: "coordinator" }), h("strong", null, labels.coordinator)),
+       participants.map(person => h("li", { key: person.id }, h(RoomAvatar, { name: person.name, color: person.color }),
+         h("span", null, h("strong", null, person.name), person.title && h("span", { className: "bureau-room-person-title" }, person.title))))),
+     participants.length === 0 && h("p", { className: "bureau-room-list-note" }, t("roomParticipantsEmpty"))),
   h("section", { className: "bureau-room-inspector-panel" }, h("h3", null, t("roomInformation")),
     h("dl", { className: "bureau-room-facts" }, h("dt", null, t("roomWorkspace")), h("dd", { className: "bureau-room-workspace" }, room.workspacePath),
       h("dt", null, t("roomCreatedAt")), h("dd", null, h("time", { dateTime: new Date(room.createdAt).toISOString() }, date.format(room.createdAt))))),

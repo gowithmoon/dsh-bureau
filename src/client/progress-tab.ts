@@ -113,7 +113,7 @@ function ProgressRoom({ room, labels, t, open }: {
     h("div", { className: "bureau-progress-heading" },
       h("h3", null, h("button", { type: "button", className: "bureau-progress-title", onClick: open,
         "aria-label": t("progressOpenRoom", { room: labels.room, title: room.title }) }, room.title)),
-      h("span", { className: "bureau-progress-count" },
+      total > 0 && h("span", { className: "bureau-progress-count" },
         h("span", { "aria-hidden": true }, `${counts.done}/${total}`),
         h("span", { className: "bureau-progress-sr-only" }, t("progressCompleted", { done: counts.done, total }))),
       h("button", { type: "button", className: "bureau-progress-fold", "aria-expanded": expanded, "aria-controls": contentId,

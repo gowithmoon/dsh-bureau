@@ -26,7 +26,6 @@ export const conversationStyles = `
 .bureau-conversation-rooms li { min-width: 0; max-width: 100%; }
 .bureau-conversation-room { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 8px; color: var(--dsw-alias-link); font: var(--dsw-font-xs-13); overflow-wrap: anywhere; }
 .bureau-conversation-room svg { flex: none; }
-.bureau-conversation-room small { flex: none; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-conversation-empty { display: grid; justify-items: center; padding: 48px 12px; color: var(--dsw-alias-label-secondary); text-align: center; }
 .bureau-conversation-anchor { position: relative; flex: none; }
 .bureau-conversation-popover {
