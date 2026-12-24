@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- PROTOTYPE — Bureau 界面样稿：三套结构不同的方案共用一份模拟数据，用底部切换条或 ←/→ 切换。
+     URL 参数：?variant=A|B|C&view=page|chat&theme=light|dark&mode=normal|empty|error&section=conversation|room|employee|department|settings&session=<会话 id>
+     开发时直接打开本文件；交付用 node src/client/prototype/build.mjs 生成单文件 bureau-ui.prototype.html。选定方案后整体丢弃。 -->
+<html lang='zh-CN'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>Bureau 界面样稿</title>
+<link rel='stylesheet' href='tokens.css'>
+<link rel='stylesheet' href='shell.css'>
+<link rel='stylesheet' href='variant-a.css'>
+<link rel='stylesheet' href='variant-b.css'>
+<link rel='stylesheet' href='variant-c.css'>
+</head>
+<body>
+<script src='data.js'></script>
+<script src='shell.js'></script>
+<script src='variant-a.js'></script>
+<script src='variant-b.js'></script>
+<script src='variant-c.js'></script>
+<script>Proto.start()</script>
+</body>
+</html>
