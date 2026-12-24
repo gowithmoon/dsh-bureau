@@ -270,7 +270,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
           event.preventDefault()
           if (title.trim() && !busy) mutate({ action: "rename", roomId: id, title })
         } },
-        h("input", { ref: titleInput, className: "bureau-input", "aria-label": t("roomTitle"), value: title, readOnly: busy,
+        h("input", { ref: titleInput, className: "bureau-input", "aria-label": t("roomTitle", labels), value: title, readOnly: busy,
           onChange: (event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value) }),
         button(t("save"), { type: "submit", disabled: busy || !title.trim() }),
         button(t("roomCancel"), { disabled: busy, onClick: cancelRename }))
@@ -278,7 +278,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
             h("svg", { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.4,
               strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: "m3 10.5 7.9-7.9 2.5 2.5L5.5 13H3Zm6.5-6.5L12 6.5" })),
             { ref: renameButton, ghost: true, className: "bureau-room-rename-trigger", disabled: busy,
-              "aria-label": t("roomRename"), title: t("roomRename"),
+              "aria-label": t("roomRename", labels), title: t("roomRename", labels),
               onClick: () => { setTitle(room.title); setRenamed(false); edit(true) } }))),
         detail && button(t("roomDetails"), { ref: inspectorToggle, className: "bureau-room-inspector-toggle",
           "aria-expanded": showInspector, "aria-controls": inspectorId, onClick: () => setInspector(value => !value) })),

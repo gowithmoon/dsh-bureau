@@ -1,6 +1,5 @@
 import * as React from "react"
-import en from "./directory.en.json" with { type: "json" }
-import zh from "./directory.zh.json" with { type: "json" }
+import type en from "./directory.en.json"
 import { directPath, type DirectWorkspace } from "../shared/direct.js"
 import { directoryNameLimit } from "../shared/directory.js"
 import type { DirectoryCommand, DirectorySnapshot, EmployeeInput, EmployeeView, Language } from "../shared/directory.js"
@@ -11,23 +10,9 @@ import { EmployeeTaskSessions } from "./employee-task-sessions.js"
 import { openEmployeeDirect, type DirectOpen, type DirectSelection } from "./direct-open.js"
 import { changedDirectoryFields } from "./directory-diff.js"
 import { button, EmptyState } from "./workbench-controls.js"
+import { translator, type DirectoryTranslate, type PanelProps } from "./directory-locale.js"
 
 const h = React.createElement
-const dictionaries = { en, zh }
-export interface PanelProps {
-  labels?: Readonly<Partial<Record<"employee" | "department" | "direct", string>>>
-  lang?: Language
-}
-
-export function translator({ labels, lang = "zh" }: PanelProps) {
-  const messages = dictionaries[lang]
-  const names = { employee: messages.employee, department: messages.department, direct: messages.direct, ...labels }
-  return (key: keyof typeof en, values?: Record<string, string | number>) => {
-    const message = key === "employee" || key === "department" || key === "direct" ? names[key] : messages[key]
-    const params: Record<string, string | number | undefined> = { ...names, limit: directoryNameLimit, ...values }
-    return message.replace(/\{(\w+)\}/g, (placeholder, name: string) => String(params[name] ?? placeholder))
-  }
-}
 
 const errors = new Set<string>(["invalid_input", "invalid_name", "unknown_employee", "unknown_department",
   "unknown_skill", "unknown_mcp", "duplicate_employee_name", "confirmation_required", "storage_incompatible",
@@ -107,7 +92,6 @@ export function useDirectory(lang: Language) {
   return { snapshot, loadError, writeError, busy, saved, refresh, mutate, clearFeedback }
 }
 
-export type DirectoryTranslate = ReturnType<typeof translator>
 export type DirectoryState = ReturnType<typeof useDirectory>
 type T = DirectoryTranslate
 type EditorProps = Pick<DirectoryState, "busy" | "writeError" | "mutate"> & { t: T; close: () => void }

@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { createServer } from "node:http"
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { once } from "node:events"
 import { expect, test, vi } from "vitest"
 import { createBureau } from "../src/host/bureau.js"
 import type { BureauStorageDomain } from "../src/host/bureau-storage.js"
 import { apply } from "../src/host/index.js"
 import { openRoomMessages } from "../src/host/room-messages.js"
+import { roomsPath, sessionProgressPath } from "../src/shared/rooms.js"
 import { memoryCapabilities } from "./memory-capabilities.js"
 
 test("Bureau reports whether its domain storage is ready", async () => {
@@ -228,6 +229,97 @@ test("serves employee task sessions only via an authenticated same-origin owner 
         current: { title: "Continue", status: "running" } }])
     } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
   }, seedWork, inject)
+})
+
+async function withRoute(path: string, run: (request: (query?: string, init?: RequestInit) => Promise<Response>) => Promise<void>,
+  seed: Parameters<typeof boot>[1] = seedWork) {
+  type Handler = (req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }) => Promise<void>
+  const server = createServer()
+  const inject = ((deps: string[], setup: (value: unknown) => void) => {
+    if (deps.length !== 1 || deps[0] !== "webServer") return
+    setup({ effect: (acquire: () => unknown) => acquire(), webServer: {
+      register(route: { path: string; auth: string; handler?: Handler }) {
+        if (route.path !== path || !route.handler) return () => {}
+        expect(route.auth).toBe("required")
+        const handler = route.handler
+        server.on("request", (req, res) => {
+          const kind = req.headers["x-test-peer"]
+          void handler(req, res, typeof kind === "string" ? { principal: { kind } } : undefined)
+        })
+        return () => {}
+      },
+    } })
+  }) as Host["inject"]
+  await boot(async () => {
+    expect(server.listenerCount("request")).toBe(1)
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const { port } = server.address() as { port: number }
+    try { await run((query = "", init) => fetch(`http://127.0.0.1:${port}${path}${query}`, init)) }
+    finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
+  }, seed, inject)
+}
+
+const ownerHeaders = { "x-test-peer": "owner", "sec-fetch-site": "same-origin" }
+
+test("the owner can read task session progress with saved labels in the response", async () => {
+  await withRoute(sessionProgressPath, async request => {
+    const response = await request("?sessionId=active-task", { headers: ownerHeaders })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ kind: "task", rooms: [{ id: "room", title: "Work", progress: {
+      roomId: "room", updatedAt: 1, steps: [{ title: "Continue", status: "running" }],
+    } }], labels: { room: "Workstream", progress: "Milestones" } })
+  }, async (tables, home) => {
+    await seedWork(tables, home)
+    tables.get("state")!.set("labels", { version: 1, value: { room: "Workstream", progress: "Milestones" } })
+  })
+})
+
+test.each([
+  // At this seam the missing DSH principal reaches Bureau's handler directly.
+  ["unauthenticated", {}],
+  ["guest", { ...ownerHeaders, "x-test-peer": "guest" }],
+  ["cross-site owner", { ...ownerHeaders, "sec-fetch-site": "cross-site" }],
+] as const)("the progress route denies a %s request", async (_name, headers) => {
+  await withRoute(sessionProgressPath, async request => {
+    const response = await request("?sessionId=active-task", { headers })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ code: "forbidden" })
+  })
+})
+
+test("the progress route requires a session ID", async () => {
+  await withRoute(sessionProgressPath, async request => {
+    const response = await request(undefined, { headers: ownerHeaders })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ code: "invalid_input" })
+  })
+})
+
+test.each([
+  ["unauthenticated", {}],
+  ["guest", { ...ownerHeaders, "x-test-peer": "guest" }],
+] as const)("the room route denies %s reads and writes", async (_name, headers) => {
+  await withRoute(roomsPath, async request => {
+    const read = await request("?id=room", { headers })
+    expect(read.status).toBe(403)
+    expect(await read.json()).toEqual({ code: "forbidden" })
+
+    const rename = (who: HeadersInit) => request(undefined, { method: "POST",
+      headers: { ...who, "Content-Type": "application/json", "x-bureau-request": "1" },
+      body: JSON.stringify({ action: "rename", roomId: "room", title: "Renamed" }),
+    })
+    const write = await rename(headers)
+    expect(write.status).toBe(403)
+    expect(await write.json()).toEqual({ code: "forbidden" })
+
+    const ownerRead = await request("?id=room", { headers: ownerHeaders })
+    expect(ownerRead.status).toBe(200)
+    expect(await ownerRead.json()).toMatchObject({ room: { id: "room", title: "Work" } })
+    const ownerWrite = await rename(ownerHeaders)
+    expect(ownerWrite.status).toBe(200)
+    expect(await ownerWrite.json()).toMatchObject({ id: "room", title: "Renamed" })
+  })
 })
 
 async function seedWork(tables: Map<string, Map<string, unknown>>, home: string) {

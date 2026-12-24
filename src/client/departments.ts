@@ -2,7 +2,8 @@ import * as React from "react"
 import { directoryNameLimit } from "../shared/directory.js"
 import type { DepartmentInput, DepartmentView, DirectorySnapshot, EmployeeView } from "../shared/directory.js"
 import { ConfirmDialog, Drawer, MoreMenu, MultiSelectTags } from "./directory-controls.js"
-import { translator, useDirectory, type DirectoryState, type DirectoryTranslate, type PanelProps } from "./directory.js"
+import { useDirectory, type DirectoryState } from "./directory.js"
+import { translator, type DirectoryTranslate, type PanelProps } from "./directory-locale.js"
 import { defaultFields, departmentColors, departmentDraft, departmentSave, initialDefaultRecipients,
   prepareDefaultReplacement, restoredBuiltins } from "./department-view.js"
 import { button, EmptyState } from "./workbench-controls.js"
@@ -213,7 +214,7 @@ export function DepartmentPanel(props: PanelProps = {}) {
     snapshot && (snapshot.departments.length ? h("table", { className: "bureau-departments-table" },
       h("thead", null, h("tr", null,
         h("th", { scope: "col" }, t("departmentIdentity")),
-        h("th", { scope: "col", className: "bureau-department-count" }, t("employee")),
+        h("th", { scope: "col", className: "bureau-department-count" }, t("departmentEmployeeCount")),
         h("th", { scope: "col", className: "bureau-department-count" }, t("departmentDefaults")),
         h("th", { scope: "col" }, t("departmentSource")),
         h("th", { scope: "col", className: "bureau-department-action-heading" }, t("rowActions")))),
@@ -231,7 +232,7 @@ export function DepartmentPanel(props: PanelProps = {}) {
           h("td", null, h("div", { className: "bureau-department-actions" },
              button(t("edit"), { size: "small", "aria-label": t("editDepartment", { name }),
               "aria-disabled": busy || undefined, onClick: (event: React.MouseEvent<HTMLButtonElement>) => edit(event.currentTarget) }),
-            h(MoreMenu, { label: t("moreEmployee", { name }), open: menuRow === id,
+            h(MoreMenu, { label: t("moreDepartment", { name }), open: menuRow === id,
               onOpenChange: open => setMenuRow(current => open && !busy ? id : current === id ? undefined : current),
               actions: [
                 { label: t("copy"), disabled: busy, onSelect: () => copy(id, name) },
