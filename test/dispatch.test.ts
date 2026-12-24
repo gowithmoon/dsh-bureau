@@ -53,9 +53,21 @@ async function fixture() {
   cleanup.push(() => messages.close())
   const memory = memoryBureauStorage()
   let failBindingWrite = false
+  let failBindingDelete = false
+  let failRoomWrite = false
   const state: BureauStorage = { ...memory, table(name, decode) {
     const table = memory.table(name, decode)
-    return { ...table, async put(key, value) {
+    return { ...table, async delete(key) {
+      if (name === "room_sessions" && failBindingDelete) {
+        failBindingDelete = false
+        throw new Error("room session store delete failed")
+      }
+      return table.delete(key)
+    }, async put(key, value) {
+      if (name === "rooms" && failRoomWrite) {
+        failRoomWrite = false
+        throw new Error("room store write failed")
+      }
       if (name === "room_sessions" && failBindingWrite) {
         failBindingWrite = false
         throw new Error("room session store write failed")
@@ -124,6 +136,8 @@ async function fixture() {
   return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces,
     atDeletion(callback: () => void) { deletionReached = callback },
     failNextBindingWrite() { failBindingWrite = true },
+    failNextBindingDelete() { failBindingDelete = true },
+    failNextRoomWrite() { failRoomWrite = true },
     restart() {
       disposeTask()
       messages.close()
@@ -182,6 +196,68 @@ it("creates one native task session per room and employee, including simultaneou
   expect(direct.agent.followup).not.toHaveBeenCalled()
   await expect(rooms.readRoom(direct.agent.id, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
   await expect(rooms.readRoom(task!.agent.id, other.id, {})).rejects.toMatchObject({ code: "not_participant" })
+})
+
+it("prefers current participation after re-adding a member and never wakes the former task session", async () => {
+  const { bureau, rooms, room, employeeId, agents, create } = await fixture()
+  const ping = () => rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  expect((await ping()).notified).toEqual([employeeId])
+  const oldId = create.mock.calls[0]![0].sessionId
+  const old = agents.get(oldId)!
+  expect(old.agent.followup).toHaveBeenCalledOnce()
+
+  await rooms.removeEmployee(employeeId)
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toMatchObject([{ former: true, sessionId: oldId }])
+  await expect(ping()).rejects.toMatchObject({ code: "invalid_input" })
+  await rooms.addParticipants("owner", room.id, [employeeId])
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toEqual([
+    { roomId: room.id, title: "Release", archived: false, sessionId: null, current: null },
+  ])
+  expect(create).toHaveBeenCalledOnce()
+
+  expect((await ping()).notified).toEqual([employeeId])
+  const newId = create.mock.calls[1]![0].sessionId
+  expect(newId).not.toBe(oldId)
+  expect(old.agent.followup).toHaveBeenCalledOnce()
+  expect(agents.get(newId)!.agent.followup).toHaveBeenCalledOnce()
+  await expect(rooms.readRoom(oldId, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
+  await expect(rooms.readRoom(newId, room.id, {})).resolves.toMatchObject({ room: { id: room.id } })
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toEqual([
+    { roomId: room.id, title: "Release", archived: false, sessionId: newId, current: null },
+  ])
+  await rooms.removeEmployee(employeeId)
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toMatchObject([{ former: true, sessionId: newId }])
+})
+
+it("does not revive a former task session when binding cleanup was interrupted before re-add", async () => {
+  const { bureau, rooms, room, employeeId, agents, create, failNextBindingDelete } = await fixture()
+  const ping = () => rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  await ping()
+  const oldId = create.mock.calls[0]![0].sessionId
+  failNextBindingDelete()
+  await expect(rooms.removeEmployee(employeeId)).rejects.toThrow("room session store delete failed")
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toMatchObject([{ former: true, sessionId: oldId }])
+  await rooms.addParticipants("owner", room.id, [employeeId])
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toEqual([
+    { roomId: room.id, title: "Release", archived: false, sessionId: null, current: null },
+  ])
+  expect((await ping()).notified).toEqual([employeeId])
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(agents.get(oldId)!.agent.followup).toHaveBeenCalledOnce()
+})
+
+it("keeps current participation after a failed removal write and records its session when retried", async () => {
+  const { bureau, rooms, room, employeeId, create, failNextRoomWrite } = await fixture()
+  await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  const oldId = create.mock.calls[0]![0].sessionId
+  failNextRoomWrite()
+  await expect(rooms.removeEmployee(employeeId)).rejects.toThrow("room store write failed")
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toEqual([
+    { roomId: room.id, title: "Release", archived: false, sessionId: oldId, current: null },
+  ])
+  await expect(rooms.readRoom(oldId, room.id, {})).resolves.toMatchObject({ room: { id: room.id } })
+  await rooms.removeEmployee(employeeId)
+  await expect(bureau.employeeTaskSessions(employeeId)).resolves.toMatchObject([{ former: true, sessionId: oldId }])
 })
 
 it("restores task tools with the same member restrictions and routes a report back to its owner", async () => {

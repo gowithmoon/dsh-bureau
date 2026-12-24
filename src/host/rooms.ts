@@ -50,6 +50,7 @@ export type RoomWake = {
 export type { WakeWarning } from "../shared/rooms.js"
 interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
 interface RoomSession { roomId: string; employeeId: string; sessionId: string; initialSessionId?: string }
+interface FormerParticipation { roomId: string; employeeId: string; sessionId: string | null }
 function decodeSession(value: unknown): RoomSession {
   const v = value as Partial<RoomSession> | null
   if (!v || !isId(v.roomId) || !isId(v.employeeId) || !isId(v.sessionId) ||
@@ -58,6 +59,13 @@ function decodeSession(value: unknown): RoomSession {
 }
 const bindingKey = (binding: RoomSession) => binding.initialSessionId ?? binding.sessionId
 const cursorKey = (roomId: string, sessionId: string) => Buffer.from(JSON.stringify([roomId, sessionId])).toString("base64url")
+const participationKey = ({ roomId, employeeId }: FormerParticipation) => Buffer.from(JSON.stringify([roomId, employeeId])).toString("base64url")
+function decodeFormerParticipation(value: unknown): FormerParticipation {
+  const v = value as Partial<FormerParticipation> | null
+  if (!v || !isId(v.roomId) || !isId(v.employeeId) || (v.sessionId !== null && !isId(v.sessionId)))
+    throw new StorageError("storage_invalid")
+  return { roomId: v.roomId, employeeId: v.employeeId, sessionId: v.sessionId }
+}
 function steps(value: unknown): ProgressCard["steps"] {
   if (!Array.isArray(value) || value.length > 20) throw new RoomError("invalid_input")
   return value.map((step: Partial<ProgressCard["steps"][number]> | null) => {
@@ -139,6 +147,13 @@ export function createRooms(deps: Dependencies) {
   const cursors = deps.storage.table("read_cursors", decodeCursor)
   const sessions = deps.storage.table("room_sessions", decodeSession)
   const progress = deps.storage.table("progress", decodeProgress)
+  const formerParticipation = deps.storage.table("former_room_participation", decodeFormerParticipation)
+  function formerRecords() {
+    return formerParticipation.entries().map(([key, row]) => {
+      if (key !== participationKey(row)) throw new StorageError("storage_invalid")
+      return row
+    })
+  }
   function taskRecords() {
     const pairs = new Set<string>()
     const identities = new Set<string>()
@@ -322,6 +337,7 @@ export function createRooms(deps: Dependencies) {
     validateStorage() {
       records()
       taskRecords()
+      formerRecords()
       for (const [key, card] of progress.entries()) if (key !== card.roomId) throw new StorageError("storage_invalid")
       for (const [key, cursor] of cursors.entries())
         if (key !== cursorKey(cursor.roomId, cursor.sessionId)) throw new StorageError("storage_invalid")
@@ -369,13 +385,15 @@ export function createRooms(deps: Dependencies) {
       if (!isId(employeeId)) throw new RoomError("invalid_input")
       if (employees.get(employeeId)?.id !== employeeId) throw new RoomError("unknown_employee")
       const bindings = new Map(taskRecords().filter(row => row.employeeId === employeeId).map(row => [row.roomId, row]))
-      return Promise.all(records().filter(room => room.participantIds.includes(employeeId))
+      const former = new Map(formerRecords().filter(row => row.employeeId === employeeId).map(row => [row.roomId, row]))
+      return Promise.all(records().filter(room => room.participantIds.includes(employeeId) || former.has(room.id))
         .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-        .map(async ({ id, title, archived }) => {
-          const binding = await verifiedTask(bindings.get(id))
+        .map(async ({ id, title, archived, participantIds }) => {
+          const active = participantIds.includes(employeeId)
+          const session = active ? await verifiedTask(bindings.get(id)) : former.get(id)
           const { current } = summarizeProgress(readProgress(id)?.steps ?? [])
-          return { roomId: id, title, archived, sessionId: binding?.sessionId ?? null,
-            current: current && { title: current.title, status: current.status } }
+          return { roomId: id, title, archived, sessionId: session?.sessionId ?? null,
+            current: current && { title: current.title, status: current.status }, ...(!active && { former: true as const }) }
         }))
     }),
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
@@ -473,6 +491,9 @@ export function createRooms(deps: Dependencies) {
       eligible(newIds)
       const participantIds = [...new Set([...room.participantIds, ...newIds])]
       if (participantIds.length === room.participantIds.length) return room
+      // If post-removal cleanup was interrupted, do not make an orphan binding active again.
+      for (const binding of taskRecords()) if (binding.roomId === room.id && newIds.includes(binding.employeeId) &&
+        !room.participantIds.includes(binding.employeeId)) await dropTask(binding)
       const next = { ...room, participantIds, updatedAt: Date.now() }
       await table.put(room.id, next)
       deps.onChange?.(room.id)
@@ -505,13 +526,23 @@ export function createRooms(deps: Dependencies) {
       deps.onChange?.(room.id)
       return next
     }),
+    // The directory deletion callback already holds the directory queue.
     removeEmployee: (employeeId: string) => run(async () => {
+      const bindings = taskRecords().filter(session => session.employeeId === employeeId)
+      const byRoom = new Map(bindings.map(session => [session.roomId, session]))
+      const affected = records().filter(room => room.participantIds.includes(employeeId))
+      for (const room of affected) {
+        const row = { roomId: room.id, employeeId, sessionId: byRoom.get(room.id)?.sessionId ?? null }
+        await formerParticipation.put(participationKey(row), row)
+      }
       deps.messages.wakes.cancelEmployee(employeeId)
-      for (const session of taskRecords()) if (session.employeeId === employeeId) await dropTask(session)
-      for (const room of records()) if (room.participantIds.includes(employeeId)) {
+      // Publish membership removal before discarding its binding so a retry can still
+      // capture the session if the room write failed. A current membership hides a staged row.
+      for (const room of affected) {
         await table.put(room.id, { ...room, participantIds: room.participantIds.filter(id => id !== employeeId), updatedAt: Date.now() })
         deps.onChange?.(room.id)
       }
+      for (const binding of bindings) await dropTask(binding)
     }),
   }
 }

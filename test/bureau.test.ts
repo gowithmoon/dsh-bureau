@@ -21,7 +21,8 @@ test("Bureau reports whether its domain storage is ready", async () => {
 type Host = Parameters<typeof apply>[0]
 type Domain = Awaited<ReturnType<BureauStorageDomain["open"]>>
 
-async function boot(run: (bureau: ReturnType<typeof createBureau>, tables: Map<string, Map<string, unknown>>, home: string) => Promise<void>,
+async function boot(run: (bureau: ReturnType<typeof createBureau>, tables: Map<string, Map<string, unknown>>, home: string,
+  restart: () => Promise<ReturnType<typeof createBureau>>) => Promise<void>,
   seed: (tables: Map<string, Map<string, unknown>>, home: string) => void | Promise<void>, install?: Host["inject"]) {
   const home = await mkdtemp(join(tmpdir(), "bureau-startup-"))
   const tables = new Map<string, Map<string, unknown>>()
@@ -34,15 +35,19 @@ async function boot(run: (bureau: ReturnType<typeof createBureau>, tables: Map<s
         async put(key, value) { rows.set(key, value) }, async delete(key) { return rows.delete(key) } }
     } } satisfies Domain
   } }
-  let bureau!: ReturnType<typeof createBureau>
-  try {
-    await seed(tables, home)
+  function start() {
+    let bureau!: ReturnType<typeof createBureau>
     apply({ profileContext: { home }, provide: (_name, value) => { bureau = value },
       effect: acquire => { dispose.push(acquire()) }, inject: install ?? (() => {}), get(name) { return name === "storageDomain" ? storage : undefined },
     } satisfies Host)
-    await run(bureau, tables, home)
+    return bureau
+  }
+  async function stop() { for (const release of dispose.splice(0).reverse()) await release() }
+  try {
+    await seed(tables, home)
+    await run(start(), tables, home, async () => { await stop(); return start() })
   } finally {
-    for (const release of dispose.reverse()) await release()
+    await stop()
     await rm(home, { recursive: true, force: true })
   }
 }
@@ -113,6 +118,28 @@ test("Bureau unbinds orphan task and direct sessions while retaining valid room 
     await expect(rooms.readRoom("active-task", "room", {})).resolves.toMatchObject({ messages: [{ seq: 2, content: "Unread" }] })
     await expect(rooms.readMessages("room", {})).resolves.toMatchObject({ messages: [{ seq: 1, content: "Read" }, { seq: 2, content: "Unread" }] })
   }, (tables, home) => seedWork(tables, home))
+})
+
+test("reopens removed participation with its last bound session, without inferring rows from legacy markers", async () => {
+  await boot(async (bureau, _tables, _home, restart) => {
+    const rooms = await bureau.rooms()
+    // The domain seam retains the member; the production directory action also deletes them.
+    await rooms.removeEmployee("member")
+    await rooms.removeEmployee("member")
+    const reopened = await restart()
+    await expect(reopened.employeeTaskSessions("member")).resolves.toEqual([
+      { roomId: "room", title: "Work", archived: false, sessionId: "active-task", current: { title: "Continue", status: "running" }, former: true },
+    ])
+    await expect(reopened.sessionRoles()).resolves.toMatchObject({ roles: { "active-task": { kind: "employee" }, "legacy-task": { kind: "employee" } } })
+    expect((await reopened.sessionRoles()).roles["active-task"]).toEqual({ kind: "employee" })
+    await expect((await reopened.rooms()).readRoom("active-task", "room", {})).rejects.toMatchObject({ code: "unknown_caller" })
+  }, async (tables, home) => {
+    await seedWork(tables, home)
+    tables.set("former_member_sessions", new Map([["legacy-task", { version: 1, value: true }]]))
+    const rooms = tables.get("rooms")!
+    const work = rooms.get("room") as { version: number; value: object }
+    rooms.set("legacy-room", { version: 1, value: { ...work.value, id: "legacy-room", participantIds: [] } })
+  })
 })
 
 test("only owners can read sidebar roles, including active and former member sessions", async () => {

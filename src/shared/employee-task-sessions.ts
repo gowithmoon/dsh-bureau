@@ -9,4 +9,5 @@ export interface EmployeeTaskSession {
   archived: boolean
   sessionId: string | null
   current: Pick<ProgressCard["steps"][number], "title" | "status"> | null
+  former?: true
 }
