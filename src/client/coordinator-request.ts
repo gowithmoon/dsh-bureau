@@ -5,6 +5,7 @@ export async function coordinatorRequest<T>(signal: AbortSignal, action?: object
     credentials: "same-origin", cache: "no-store", signal,
     ...(action && { method: "POST", headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" }, body: JSON.stringify(action) }),
   })
+  if (!action && (response.status === 404 || response.status === 503)) throw new Error("bureau_unavailable")
   const value = await response.json()
   if (!response.ok) throw new Error(typeof value?.code === "string" ? value.code : "operation_failed")
   return value

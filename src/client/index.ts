@@ -3,7 +3,12 @@ import en from "../../locale/en.json" with { type: "json" }
 import zh from "../../locale/zh.json" with { type: "json" }
 import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
 import { DepartmentPanel, EmployeePanel } from "./directory.js"
-import { ConversationPanel, coordinatorRequest, SettingsPanel, type Translate } from "./coordinator.js"
+import { ConversationPanel, type Translate } from "./coordinator.js"
+import { coordinatorRequest } from "./coordinator-request.js"
+import { bureauStyles } from "./bureau-styles.js"
+import { BureauHeader, type BureauSection } from "./bureau-header.js"
+import { PageLoadFailure, PageLoading } from "./page-status.js"
+import { SettingsPanel } from "./settings.js"
 import { RoomPanel, roomStyles } from "./rooms.js"
 import { ProgressTab, type ProgressSlotProps } from "./progress-tab.js"
 import { createSessionRoles, SessionRoleIcon } from "./session-roles.js"
@@ -11,9 +16,8 @@ import { createSessionRoles, SessionRoleIcon } from "./session-roles.js"
 const id = "bureau"
 const progressId = "bureau-progress"
 const h = React.createElement
-const sections = ["conversation", "room", "employee", "department", "settings"] as const
-const style = `
-.bureau {height:100%;overflow:auto;padding:24px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
+const legacyStyles = `
+.bureau {padding:24px}
 .bureau nav {display:flex;gap:8px;overflow-x:auto;padding:4px 2px 12px;border-bottom:1px solid var(--dsw-alias-border-l2)}
 .bureau nav button {flex:none;white-space:nowrap}
 .bureau button,.bureau input,.bureau select {font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:6px 12px}
@@ -72,27 +76,57 @@ function baseLanguage(locale: LocaleSnapshot): "zh" | "en" {
   return base
 }
 
-function Page({ ctx, t, target, reportLabels }: { ctx: ClientContext; t: Translate; target?: string; reportLabels(value: Partial<Labels>): void }) {
-  const [section, select] = React.useState<typeof sections[number]>(target ? "room" : "conversation")
-  const [initialRoom, setInitialRoom] = React.useState(target)
+interface RoomDestination { revision: number; roomId?: string }
+
+function Page({ ctx, t, target, reportLabels }: {
+  ctx: ClientContext; t: Translate; target: RoomDestination; reportLabels(value: Partial<Labels>): void
+}) {
+  const [section, select] = React.useState<BureauSection>(target.roomId ? "room" : "conversation")
+  const [requestedRoomId, requestRoom] = React.useState(target.roomId)
+  const [roomId, selectRoom] = React.useState(target.roomId)
+  const [includeArchived, showArchived] = React.useState(false)
+  const [workspacePath, setWorkspacePath] = React.useState("")
+  const [labelEdits, setLabelEdits] = React.useState<Partial<Labels>>({})
+  const lastDestination = React.useRef(target.revision)
+  React.useEffect(() => {
+    if (lastDestination.current === target.revision) return
+    lastDestination.current = target.revision
+    select("room")
+    requestRoom(target.roomId)
+    selectRoom(target.roomId)
+    showArchived(false)
+  }, [target])
   const [snapshot, setSnapshot] = React.useState<CoordinatorSnapshot>()
-  const [failed, setFailed] = React.useState(false)
+  const lastSavedLabels = React.useRef<Partial<Labels> | undefined>(undefined)
+  const [readError, setReadError] = React.useState<"unavailable" | "pageReadFailed">()
+  const [reading, setReading] = React.useState(true)
   const [attempt, refresh] = React.useReducer((x: number) => x + 1, 0)
   const { language, base } = useLocale(ctx)
   const defaults = defaultLabels[base]
   const labels = { ...defaults, ...snapshot?.labels }
   React.useEffect(() => {
     const controller = new AbortController()
-    setFailed(false)
+    const labelsAtRead = lastSavedLabels.current
+    setReading(true)
     void coordinatorRequest<CoordinatorSnapshot>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
-      .then(value => { if (!controller.signal.aborted) { setSnapshot(value); reportLabels(value.labels) } })
-      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
+      .then(value => {
+        if (controller.signal.aborted) return
+        const savedDuringRead = lastSavedLabels.current !== labelsAtRead ? lastSavedLabels.current : undefined
+        setSnapshot(savedDuringRead ? { ...value, labels: savedDuringRead } : value)
+        if (!savedDuringRead) reportLabels(value.labels)
+        setReadError(undefined)
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setReadError(error instanceof Error && error.message === "bureau_unavailable"
+          ? "unavailable" : "pageReadFailed")
+      })
+      .finally(() => { if (!controller.signal.aborted) setReading(false) })
     return () => controller.abort()
   }, [attempt, reportLabels])
   function updateLabels(value: Partial<Labels>) {
+    lastSavedLabels.current = value
     setSnapshot(previous => previous && { ...previous, labels: value })
     reportLabels(value)
-    refresh()
   }
   async function openNativeSession(sessionId: string, signal: AbortSignal) {
     try {
@@ -100,18 +134,25 @@ function Page({ ctx, t, target, reportLabels }: { ctx: ClientContext; t: Transla
       if (!signal.aborted) ctx.uiWorkspace.openSession(sessionId)
     } catch { throw new Error("open_failed") }
   }
-  return h("section", { className: "bureau" }, h("style", null, style), h("h1", null, t("title")),
-    h("nav", { "aria-label": t("sections") }, sections.map(key => h("button", { key, type: "button",
-      "aria-pressed": section === key, onClick: () => { if (key !== "room") setInitialRoom(undefined); select(key); refresh() } },
-      key === "room" || key === "employee" || key === "department" ? labels[key] : t(key)))),
-    failed && h("div", { role: "alert" }, t("unavailable"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
-    !snapshot && !failed && h("p", { role: "status" }, t("loading")),
-    snapshot && (section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh,
-      open: openNativeSession })
-      : section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, setLabels: updateLabels, t })
-      : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
-      : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
-      : h(RoomPanel, { snapshot, labels, t, language, initialRoomId: initialRoom, open: openNativeSession })))
+  function changeSection(next: BureauSection) {
+    if (section === next) return
+    select(next)
+    refresh()
+  }
+  return h("section", { className: "bureau-workbench" }, h("style", null, `${legacyStyles}\n${bureauStyles}`),
+    h(BureauHeader, { t, labels, section, onSelect: changeSection, icon: h(Icon, { size: 24 }) }),
+    h("div", { className: "bureau-workbench-body" },
+      readError && h(PageLoadFailure, { message: t(readError), retryLabel: t("retry"), retry: refresh, busy: reading }),
+      reading && (!snapshot || readError) && h(PageLoading, { message: t(readError ? "pageLoading" : "loading") }),
+      snapshot && (section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, edits: labelEdits,
+        setEdits: setLabelEdits, setLabels: updateLabels, t })
+        : h("div", { className: "bureau" },
+          section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
+            setPath: setWorkspacePath, open: openNativeSession })
+            : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
+            : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
+            : h(RoomPanel, { snapshot, labels, t, language, initialRoomId: requestedRoomId, roomId, selectRoom,
+              includeArchived, showArchived, open: openNativeSession })))))
 }
 
 export const inject = ["slots", "locale", "uiWorkspace", "sessions", "layout", "sidebarRightTabs"]
@@ -141,18 +182,22 @@ export function apply(ctx: ClientContext): void {
     return () => controller.abort()
   }, "bureau: initial display labels")
 
-  let destination: { revision: number; roomId?: string } = { revision: 0 }
+  let destination: RoomDestination = { revision: 0 }
   const navigationListeners = new Set<() => void>()
   function openRoom(roomId: string) {
-    ctx.layout.selectPanel(id)
     destination = { revision: destination.revision + 1, roomId }
+    ctx.layout.selectPanel(id)
     for (const listener of navigationListeners) listener()
   }
   function Main() {
     const target = React.useSyncExternalStore(listener => {
       navigationListeners.add(listener); return () => { navigationListeners.delete(listener) }
     }, () => destination)
-    return h(Page, { ctx, t, key: target.revision, target: target.roomId, reportLabels })
+    React.useEffect(() => () => {
+      // The destination is a one-shot navigation, not a preference for the next mount.
+      if (destination === target && target.roomId) destination = { revision: target.revision }
+    }, [target])
+    return h(Page, { ctx, t, target, reportLabels })
   }
   const tabTitle = () => t("progressTab", { progress: names.progress ?? defaultLabels[baseLanguage(ctx.locale.getSnapshot())].progress })
   function ProgressTitle() {
