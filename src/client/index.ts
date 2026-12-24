@@ -84,7 +84,8 @@ function Page({ ctx, t, target, reportLabels }: {
   ctx: ClientContext; t: Translate; target: RoomDestination; reportLabels(value: Partial<Labels>): void
 }) {
   const [section, select] = React.useState<BureauSection>(target.roomId ? "room" : "conversation")
-  const [requestedRoomId, requestRoom] = React.useState(target.roomId)
+  const [destination, setDestination] = React.useState(target)
+  const consumeRoomDestination = React.useCallback(() => setDestination(value => ({ revision: value.revision })), [])
   const [roomId, selectRoom] = React.useState(target.roomId)
   const [includeArchived, showArchived] = React.useState(false)
   const [workspacePath, setWorkspacePath] = React.useState("")
@@ -94,7 +95,7 @@ function Page({ ctx, t, target, reportLabels }: {
     if (lastDestination.current === target.revision) return
     lastDestination.current = target.revision
     select("room")
-    requestRoom(target.roomId)
+    setDestination(target)
     selectRoom(target.roomId)
     showArchived(false)
   }, [target])
@@ -148,13 +149,13 @@ function Page({ ctx, t, target, reportLabels }: {
       reading && (!snapshot || readError) && h(PageLoading, { message: t(readError ? "pageLoading" : "loading") }),
       snapshot && (section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, edits: labelEdits,
         setEdits: setLabelEdits, setLabels: updateLabels, t })
-        : h("div", { className: section === "employee" || section === "department" ? undefined : "bureau" },
+        : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, initialRoomId: destination.roomId,
+          consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, open: openNativeSession })
+        : h("div", { className: section === "conversation" ? "bureau" : undefined },
           section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
             setPath: setWorkspacePath, open: openNativeSession })
             : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
-            : section === "department" ? h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })
-            : h(RoomPanel, { snapshot, labels, t, language, initialRoomId: requestedRoomId, roomId, selectRoom,
-              includeArchived, showArchived, open: openNativeSession })))))
+            : h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })))))
 }
 
 export const inject = ["slots", "locale", "uiWorkspace", "sessions", "layout", "sidebarRightTabs"]

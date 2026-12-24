@@ -197,6 +197,62 @@ it("discards scheduled and recovered wakes while archived and preserves historic
   expect((await reopened.details(room.id)).participants).toEqual([])
 })
 
+it("lists current progress without exposing full step details", async () => {
+  const rooms = await fixture().open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered" })
+  const summary = async () => (await rooms.list()).map(item => item.progressSummary)
+  expect(await summary()).toEqual([null])
+
+  const steps = [
+    { title: "Ship", status: "done" }, { title: "Follow up", status: "pending" },
+    { title: "Review", status: "running" }, { title: "Verify", status: "failed", detail: "Internal detail" },
+    { title: "Release", status: "blocked" },
+  ]
+  const { updatedAt } = await rooms.setProgress("coordinator-a", room.id, steps)
+  expect(await summary()).toEqual([{
+    current: { title: "Verify", status: "failed" }, counts: { done: 1, pending: 1, running: 1, failed: 1, blocked: 1 },
+    total: 5, updatedAt,
+  }])
+  for (const [card, current] of [
+    [steps.slice(0, 3), steps[2]], [steps.slice(0, 2), steps[1]],
+    [[steps[0], { title: "Publish", status: "done" }], { title: "Publish", status: "done" }],
+    [[steps[4]], steps[4]],
+  ] as const) {
+    await rooms.setProgress("coordinator-a", room.id, card)
+    expect(await summary()).toMatchObject([{ current, total: card.length }])
+  }
+  await rooms.setProgress("coordinator-a", room.id, [])
+  expect(await summary()).toEqual([null])
+})
+
+it("uses the participant's first colored department and recomputes after deletion", async () => {
+  const bureau = fixture().open()
+  const directory = await bureau.directory()
+  const rooms = await bureau.rooms()
+  async function department(name: string, color?: string) {
+    const { departments } = await directory.execute({ action: "department.create",
+      input: { name, color, duty: "", defaultPersona: "", defaultSkills: [], defaultMcp: [], order: 0 } })
+    return departments.find(item => item.name === name)!.id
+  }
+  const plain = await department("Plain")
+  const blue = await department("Blue", "#234567")
+  const amber = await department("Amber", "#ab8234")
+  const { changedEmployees: [lin, sam] } = await directory.setEmployees([
+    { name: "Lin", title: "Lead", departmentIds: [plain, blue, amber] }, { name: "Sam", departmentIds: [plain] },
+  ])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [lin!.id, sam!.id] })
+  const participants = async () => (await rooms.details(room.id)).participants
+  expect(await participants()).toEqual([
+    { id: lin!.id, name: "Lin", title: "Lead", departments: ["Plain", "Blue", "Amber"], color: "#234567" },
+    { id: sam!.id, name: "Sam", title: "", departments: ["Plain"] },
+  ])
+  expect((await rooms.readRoom("coordinator-a", room.id, {})).participants[0]).not.toHaveProperty("color")
+  await directory.execute({ action: "department.delete", id: blue, confirmed: true })
+  expect((await participants())[0]).toMatchObject({ departments: ["Plain", "Amber"], color: "#ab8234" })
+  await directory.execute({ action: "department.delete", id: amber, confirmed: true })
+  expect((await participants())[0]).not.toHaveProperty("color")
+})
+
 it("returns only progress for rooms associated with the requested session", async () => {
   const bureau = fixture().open()
   const rooms = await bureau.rooms()
