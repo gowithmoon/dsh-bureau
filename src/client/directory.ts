@@ -1,6 +1,6 @@
 import * as React from "react"
-import en from "../../locale/directory.en.json" with { type: "json" }
-import zh from "../../locale/directory.zh.json" with { type: "json" }
+import en from "./directory.en.json" with { type: "json" }
+import zh from "./directory.zh.json" with { type: "json" }
 import { directPath, type DirectResult, type DirectWorkspace } from "../shared/direct.js"
 import { directoryNameLimit, directoryPath } from "../shared/directory.js"
 import type { CapabilityDirectory, DefaultField, DepartmentInput, DepartmentView, DirectoryCommand,

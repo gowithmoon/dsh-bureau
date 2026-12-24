@@ -3,12 +3,12 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { installCoordinator } from "./coordinator-host.js"
 import { createMemberAttachment, installDirect } from "./direct-host.js"
-import { directBindings } from "./direct.js"
+import { directBindings, pruneDirectBindings } from "./direct.js"
 import { installTaskHost } from "./task-host.js"
-import { coordinatorBindings } from "./coordinator.js"
+import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
-import { roomEventsPath, roomsPath } from "../shared/rooms.js"
+import { roomEventsPath, roomsPath, sessionProgressPath } from "../shared/rooms.js"
 import { createRoomEvents } from "./room-events.js"
 import { openRoomMessages } from "./room-messages.js"
 import { createBureau } from "./bureau.js"
@@ -17,6 +17,8 @@ import { createDirectory } from "./directory.js"
 import { directoryHandler } from "./directory-http.js"
 import { directoryPath } from "../shared/directory.js"
 import { statusPath } from "../shared/status.js"
+import { memberHistory } from "./member-history.js"
+import { decodeEmployee } from "./directory-validation.js"
 
 interface HostContext {
   effect(acquire: () => () => void | Promise<void>, label: string): unknown
@@ -45,8 +47,9 @@ export function apply(ctx: HostContext): void {
   let opened: ReturnType<typeof openBureauStorage> | undefined
   let directory: ReturnType<typeof createDirectory> | undefined
   let rooms: ReturnType<typeof createRooms> | undefined
+  let startup: Promise<Awaited<ReturnType<typeof openDomain>>> | undefined
   let disposed = false
-  const storage = async () => {
+  const openDomain = async () => {
     if (disposed) throw new Error("Bureau storage closed")
     const facility = ctx.get("storageDomain") as BureauStorageDomain | undefined
     if (!facility) throw new Error("Bureau storage unavailable")
@@ -55,6 +58,7 @@ export function apply(ctx: HostContext): void {
   ctx.effect(() => async () => {
     disposed = true
     events.close()
+    await startup?.catch(() => undefined)
     const db = await messageStore?.catch(() => undefined)
     db?.close()
     const handle = await opened?.catch(() => undefined)
@@ -62,13 +66,11 @@ export function apply(ctx: HostContext): void {
   }, "bureau: versioned storage")
   const member = createMemberAttachment(ctx, storage)
   const bindings = coordinatorBindings(storage)
+  const labels = coordinatorLabels(storage)
   const directs = directBindings(storage)
   let task: ReturnType<typeof installTaskHost> | undefined
   let direct: ReturnType<typeof installDirect>
-  const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() {
-    try { await storage(); await messages(); return true } catch { return false }
-  } } }, { storage, attachMember: member.attach, async directory() {
-    const store = await storage()
+  function getDirectory(store: Awaited<ReturnType<typeof openDomain>>) {
     return directory ??= createDirectory({
       storage: store,
       onEmployeeChange: member.refresh,
@@ -82,13 +84,9 @@ export function apply(ctx: HostContext): void {
         return manager.list().filter(s => s.configured).map(s => s.name)
       } },
     })
-  }, async rooms() {
-    const store = await storage()
-    const people = await bureau.directory()
-    if (disposed) throw new Error("Bureau storage closed")
-    const db = await messages()
-    if (disposed) throw new Error("Bureau storage closed")
-    return rooms ??= createRooms({ storage: store, directory: people, messages: db, onChange: events.publish,
+  }
+  function getRooms(store: Awaited<ReturnType<typeof openDomain>>, db: Awaited<ReturnType<typeof messages>>) {
+    return rooms ??= createRooms({ storage: store, directory: getDirectory(store), messages: db, onChange: events.publish,
       isCoordinator: async id => (await bindings.read()).some(item => item.sessionId === id),
       isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
       wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
@@ -98,7 +96,34 @@ export function apply(ctx: HostContext): void {
         return registry.list().map(({ path, title }) => ({ path, name: title }))
       },
     })
-  } })
+  }
+  async function storage() {
+    if (disposed) throw new Error("Bureau storage closed")
+    // The optional facility can mount after Bureau. Do not cache an absent dependency.
+    if (!ctx.get("storageDomain")) throw new Error("Bureau storage unavailable")
+    return startup ??= (async () => {
+      const store = await openDomain()
+      await getDirectory(store).validateStorage()
+      await coordinatorBindings(openDomain).read()
+      await coordinatorLabels(openDomain).read()
+      await directBindings(openDomain).read()
+      memberHistory(store).entries()
+      if (disposed) throw new Error("Bureau storage closed")
+      const db = await messages()
+      if (disposed) throw new Error("Bureau storage closed")
+      const restored = getRooms(store, db)
+      restored.validateStorage()
+      const people = store.table("employees", decodeEmployee)
+      await pruneDirectBindings(store, id => people.get(id) !== undefined)
+      await restored.pruneTaskSessions()
+      return store
+    })()
+  }
+  const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() { await storage(); return true } } }, {
+    storage, attachMember: member.attach,
+    async directory() { return getDirectory(await storage()) },
+    async rooms() { return getRooms(await storage(), await messages()) },
+  })
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau)
   direct = installDirect(ctx, bureau.storage, member)
@@ -111,6 +136,26 @@ export function apply(ctx: HostContext): void {
     web.effect(() => web.webServer.register({
       kind: "exact", path: roomEventsPath, auth: "required", handler: events.handler,
     }), "bureau: room events route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: sessionProgressPath, auth: "required",
+      async handler(req, res, peer) {
+        const send = (status: number, value: unknown) => {
+          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" })
+          res.end(JSON.stringify(value))
+        }
+        if (peer?.principal.kind !== "owner" || req.headers["sec-fetch-site"] === "cross-site") return send(403, { code: "forbidden" })
+        if (req.method !== "GET") { res.setHeader("Allow", "GET"); return send(405, { code: "invalid_input" }) }
+        const sessionId = new URL(req.url ?? "", "http://localhost").searchParams.get("sessionId")
+        if (!sessionId?.trim()) return send(400, { code: "invalid_input" })
+        try {
+          const [progress, names] = await Promise.all([bureau.sessionProgress(sessionId), labels.read()])
+          return send(200, { ...progress, labels: names })
+        } catch (error) {
+          console.error("Bureau session progress request failed", error)
+          return send(503, { code: "operation_failed" })
+        }
+      },
+    }), "bureau: session progress route")
     web.effect(() => web.webServer.register({
       kind: "exact", path: `/${statusPath}`, auth: "required",
       async resource() {

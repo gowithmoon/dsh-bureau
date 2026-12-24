@@ -4,25 +4,31 @@ import { roomsPath, type MessagePage, type ProgressCard, type RoomDetails, type 
 import type { Translate } from "./coordinator.js"
 
 const h = React.createElement
-export const roomActivityStyles = `
-  .bureau-progress {margin-block:12px}
+export const progressStyles = `
+  .bureau-progress {margin-block:12px;overflow-wrap:anywhere}
   .bureau-progress summary {cursor:pointer;font-weight:600}
   .bureau-step {display:inline-block;border:1px solid currentColor;border-radius:.5em;padding:0 .4em;font-size:.875em}
   .bureau-step-running {border-style:dashed} .bureau-step-done {opacity:.75}
   .bureau-step-blocked {border-width:2px} .bureau-step-failed {border-width:3px}
+  .bureau-progress-detail {white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 12px}
+`
+export const roomActivityStyles = `
+  ${progressStyles}
   .bureau-message-text {white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 12px}
   .bureau-message-list {list-style:none;padding:0}
   .bureau-message-list time {margin-inline-start:.6em;font-size:.875em}
+  .bureau-message-error {border-inline-start:3px solid currentColor;padding-inline-start:.65em}
   .bureau-compose textarea {display:block;width:100%;box-sizing:border-box;margin-block:6px;resize:vertical}
   .bureau-mentions {display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin-block:.4rem}
 `
 
-export function RoomProgress({ label, t, progress }: { label: string; t: Translate; progress: ProgressCard | null }) {
-  return h("details", { className: "bureau-progress", open: true }, h("summary", null, label),
-    progress?.steps.length ? h("ol", null, progress.steps.map((step, index) => h("li", { key: index },
+export function RoomProgress({ label, t, progress, inline = false }: { label: string; t: Translate; progress: ProgressCard | null; inline?: boolean }) {
+  const content = progress?.steps.length ? h("ol", null, progress.steps.map((step, index) => h("li", { key: index },
       h("strong", null, step.title), " ", h("span", { className: `bureau-step bureau-step-${step.status}` }, t(`progress_${step.status}`)),
-      step.detail && h("p", { className: "bureau-message-text" }, step.detail))))
-      : h("p", null, t("progressEmpty", { progress: label })))
+      step.detail && h("p", { className: "bureau-progress-detail" }, step.detail))))
+    : h("p", null, t("progressEmpty", { progress: label }))
+  return inline ? h("div", { className: "bureau-progress" }, content)
+    : h("details", { className: "bureau-progress", open: true }, h("summary", null, label), content)
 }
 
 async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq: number } | { afterSeq: number }): Promise<MessagePage> {
@@ -88,7 +94,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     }
     element.addEventListener("beforeinput", capture)
     return () => element.removeEventListener("beforeinput", capture)
-  }, [room.archived])
+  }, [])
   const nextCaret = React.useRef<number | undefined>(undefined)
   React.useLayoutEffect(() => {
     if (nextCaret.current === undefined) return
@@ -146,7 +152,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
 
   async function send(event: React.FormEvent) {
     event.preventDefault()
-    if (pendingSend.current || !draft.text.trim()) return
+    if (room.archived || pendingSend.current || !draft.text.trim()) return
     const controller = new AbortController()
     pendingSend.current = controller; setSending(true); setSendFailed(false)
     try {
@@ -184,16 +190,20 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
     failed && h("p", { role: "alert" }, t("failed"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
     !failed && !history && h("p", { role: "status" }, t("messagesLoading")),
     history?.older && h("button", { type: "button", disabled: olderLoading, onClick: () => void loadOlder() }, t("messagesOlder")),
-    history && (history.messages.length ? h("ol", { className: "bureau-message-list" }, history.messages.map(message => h("li", { key: message.id },
+    history && (history.messages.length ? h("ol", { className: "bureau-message-list" }, history.messages.map(message => h("li", {
+      key: message.id, className: message.kind === "error" ? "bureau-message-error" : undefined,
+    },
       h("strong", null, author(message)), message.senderDeleted && ` (${t("messageDeleted")})`,
       message.kind === "report" && ` · ${labels.report}`,
+      message.kind === "error" && h("strong", null, ` · ${t("message_error")}`),
       h("time", { dateTime: new Date(message.createdAt).toISOString() }, date.format(message.createdAt)),
       h("p", { className: "bureau-message-text" }, message.content)))) : h("p", null, t("messagesEmpty"))),
-    wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, t(`message_${code}`, {
-      target: targets.find(item => item.id === target)?.name ?? target,
-    }))),
-    !room.archived && h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
-      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending,
+    wakeWarnings?.map(({ target, code }) => h("p", { key: target, role: "alert" }, target === "coordinator"
+      ? t("message_owner_wake_failed", { coordinator: labels.coordinator })
+      : t(`message_${code}`, { target: targets.find(item => item.id === target)?.name ?? target }))),
+    h("form", { className: "bureau-compose", onSubmit: event => void send(event) },
+      room.archived && h("p", null, t("roomArchiveReadOnly", { room: labels.room })),
+      h("label", null, t("messageDraft"), h("textarea", { ref: input, rows: 3, maxLength: 32_000, value: draft.text, disabled: sending || room.archived,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
           const edit = currentEdit.current
           currentEdit.current = undefined
@@ -205,9 +215,9 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
         },
         onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => { if (event.key === "Escape") setCaret(undefined) },
       })),
-      !!options.length && h("ul", { className: "bureau-mentions", "aria-label": t("messageMention") }, options.map(item => h("li", { key: item.id },
+      !room.archived && !!options.length && h("ul", { className: "bureau-mentions", "aria-label": t("messageMention") }, options.map(item => h("li", { key: item.id },
         h("button", { type: "button", disabled: sending, onClick: () => insertMention(item.id, item.name) },
           `@${item.name}`, [item.title, ...item.departments].filter(Boolean).map(value => ` · ${value}`).join(""))))),
-      h("button", { type: "submit", disabled: sending || !draft.text.trim() }, t("messageSend")),
-      sendFailed && h("p", { role: "alert" }, t("messageSendFailed"))))
+      h("button", { type: "submit", disabled: sending || room.archived || !draft.text.trim() }, t("messageSend")),
+      !room.archived && sendFailed && h("p", { role: "alert" }, t("messageSendFailed"))))
 }

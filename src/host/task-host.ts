@@ -18,6 +18,17 @@ function hasWakeReceipt(events: readonly NativeEvent[], id: string) {
   return events.some(event => event.type === "agent/inbox/spliced" &&
     (event.data as { inserted: { id: string }[] }).inserted.some(item => item.id === id))
 }
+function isConfirmedNativeLoss(error: unknown) {
+  const code = (error as { code?: string } | null)?.code
+  if (code === "SESSION_QUERY_CORRUPT_SESSION" || code === "SESSION_QUERY_SESSION_NOT_FOUND") return true
+  // rc.4 readSession propagates these deterministic surface range violations
+  // from the store's replay validator without an error code. Other errors under
+  // the same replay wrapper (e.g. missing projections) are not proof of loss.
+  return code === undefined && error instanceof Error && (
+    /^invalid seed event at index \d+: surface replace: (?:start|end) seq \d+ not found in surface$/.test(error.message) ||
+    /^invalid seed event at index \d+: surface replace: start seq \d+ \(index \d+\) is after end seq \d+ \(index \d+\)$/.test(error.message)
+  )
+}
 interface TaskContext {
   inject(deps: string[], apply: (ctx: TaskContext) => void): unknown
   effect(acquire: () => () => void, label: string): unknown
@@ -26,6 +37,7 @@ interface TaskContext {
   on(event: "session/event", callback: (session: SessionAgent["session"], event: NativeEvent) => void): unknown
   sessions: { flush(session: SessionAgent["session"]): Promise<boolean> }
   agents: { list(): readonly SessionAgent[] }
+  sessionQuery: { readSession(id: string): Promise<unknown> }
   sessionController: {
     create(input: { workspaceId: string; sessionId: string }): Promise<{ sessionId: string; agentPreset?: string }>
     resolveAgent(id: string): Promise<{ agent: SessionAgent } | { error: unknown }>
@@ -37,10 +49,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
-  host.inject(["agents", "sessions", "sessionController", "workspaceRegistry"], ctx => {
+  host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const coordinators = coordinatorBindings(bureau.storage)
     const labels = coordinatorLabels(bureau.storage)
-    const opening = new Map<string, Promise<string>>()
     const attaching = new Map<SessionAgent, Promise<boolean>>()
     const attached = new Map<SessionAgent, { member(): void; room(): void }>()
     const unavailable = new WeakSet<SessionAgent>()
@@ -86,29 +97,56 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       return task
     }
 
-    function openTask(rooms: Awaited<ReturnType<Bureau["rooms"]>>, roomId: string, employeeId: string, workspacePath: string) {
-      const key = JSON.stringify([roomId, employeeId])
-      const pending = opening.get(key)
-      if (pending) return pending
-      const task = (async () => {
-        const bound = await rooms.taskSessionFor(roomId, employeeId)
-        if (bound) return bound.sessionId
+    async function openTask(rooms: Awaited<ReturnType<Bureau["rooms"]>>, roomId: string, employeeId: string, workspacePath: string) {
+      const matches = (agent: SessionAgent, id: string) => live && !unavailable.has(agent) &&
+        agent.id === id && agent.session.header.id === id && agent.session.header.cwd === workspacePath
+      const bound = await rooms.taskSessionFor(roomId, employeeId)
+      if (bound) {
+        const resolved = await ctx.sessionController.resolveAgent(bound.sessionId)
+        if ("agent" in resolved) {
+          const { agent } = resolved
+          if (!live || unavailable.has(agent) || agent.id !== bound.sessionId || agent.session.header.id !== bound.sessionId)
+            throw new Error("Task session unavailable")
+          if (agent.session.header.cwd === workspacePath) {
+            if (!await attach(agent)) throw new Error("Task session unavailable")
+            return agent
+          }
+          // A session scoped to another workspace cannot serve this room.
+        } else {
+          const code = (resolved.error as { code?: string } | null)?.code
+          if (code === "gateway/internal") {
+            // The controller flattens persistence corruption and temporary setup errors
+            // into the same response. Confirm native loss without trying to attach again.
+            try { await ctx.sessionQuery.readSession(bound.sessionId) }
+            catch (error) {
+              if (!isConfirmedNativeLoss(error)) throw error
+              return createTask(bound.sessionId)
+            }
+          }
+          if (code !== "session/not-found") throw new Error("Task session unavailable")
+        }
+      }
+      return createTask(bound?.sessionId)
+
+      async function createTask(replaces?: string) {
         const workspace = ctx.workspaceRegistry.list().find(item => item.path === workspacePath)
         if (!live || !workspace || !await rooms.canDispatch(roomId, employeeId)) throw new Error("Task session unavailable")
         const sessionId = `session-${randomUUID()}`
         const created = await ctx.sessionController.create({ workspaceId: workspace.id, sessionId })
         if (created.sessionId !== sessionId || !created.agentPreset || !live) throw new Error("Task session unavailable")
-        await rooms.bindRoomSession(roomId, employeeId, sessionId)
-        return sessionId
-      })().finally(() => { opening.delete(key) })
-      opening.set(key, task)
-      return task
+        const resolved = await ctx.sessionController.resolveAgent(sessionId)
+        if (!("agent" in resolved) || !matches(resolved.agent, sessionId)) throw new Error("Task session unavailable")
+        await rooms.bindRoomSession(roomId, employeeId, sessionId, replaces)
+        if (!await attach(resolved.agent)) throw new Error("Task session unavailable")
+        return resolved.agent
+      }
     }
 
     async function drain(roomId: string, target: string): Promise<Result> {
       const rooms = await bureau.rooms()
       const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
+      const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
       if (!live) return "session_unavailable"
       if (!wakes.next(roomId, target)) return
       if (!await rooms.canDispatch(roomId, employeeId)) { wakes.cancel(roomId, target); return "skipped" }
@@ -117,14 +155,26 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       let sessionId = room.ownerSessionId
       try {
         if (!live) return "session_unavailable"
-        if (employeeId !== undefined) sessionId = await openTask(rooms, room.id, employeeId, room.workspacePath)
-        else if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) return "session_unavailable"
-        const resolved = await ctx.sessionController.resolveAgent(sessionId)
-        if (!("agent" in resolved) || resolved.agent.id !== sessionId) return "session_unavailable"
-        agent = resolved.agent
-        if (employeeId !== undefined && !await attach(agent)) return "session_unavailable"
+        if (employeeId !== undefined) {
+          agent = await openTask(rooms, room.id, employeeId, room.workspacePath)
+          sessionId = agent.id
+        } else {
+          // The owner is already known even if native resolution fails. Associate
+          // the pending wake so this owner's next turn boundary can recover it.
+          wakes.bind(roomId, target, sessionId)
+          if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) return "wake_failed"
+          const resolved = await ctx.sessionController.resolveAgent(sessionId)
+          if (!("agent" in resolved) || resolved.agent.id !== sessionId) return restoreFailure
+          agent = resolved.agent
+        }
       } catch {
-        return await rooms.canDispatch(room.id, employeeId) ? "session_unavailable" : "skipped"
+        if (!live) return restoreFailure
+        if (!await rooms.canDispatch(roomId, employeeId)) {
+          if (live) wakes.cancel(roomId, target)
+          return "skipped"
+        }
+        if (employeeId !== undefined && live) await rooms.notifyTaskError(roomId, employeeId, "session_unavailable")
+        return restoreFailure
       }
       while (live) {
         const names = { ...defaultLabels.zh, ...await labels.read() }
@@ -132,7 +182,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           if (live) wakes.cancel(roomId, target)
           return "skipped"
         }
-        if (!live || unavailable.has(agent)) return "session_unavailable"
+        if (!live) return "session_unavailable"
+        if (unavailable.has(agent)) return restoreFailure
         wakes.bind(roomId, target, sessionId)
         const batch = wakes.next(roomId, target)
         if (!batch) return
@@ -140,18 +191,23 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         // A crash after followup may leave the claim in Bureau. The native
          // append-only inbox receipt survives both consumption and restart.
         const received = batch.claimed && hasWakeReceipt(await agent.session.readEvents(), batch.id)
-        if (batch.claimed && !received && !await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
-          return "skipped"
-        }
-        if (!live || unavailable.has(agent)) return "session_unavailable"
+        if (!live) return "session_unavailable"
+        if (unavailable.has(agent)) return restoreFailure
         if (!received) {
-          if (agent.status === "running") return
           const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
-          const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息" }[batch.reason]
+          const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]
           const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
-          wakes.claim(batch.id)
-          agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+          const handoff = await rooms.dispatchWake(roomId, target, () => {
+            if (!live) return "session_unavailable"
+            if (unavailable.has(agent)) return restoreFailure
+            if (agent.status === "running") return "deferred"
+            wakes.claim(batch.id)
+            agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+            return "sent"
+          })
+          if (handoff === undefined) return "skipped"
+          if (handoff === "deferred") return
+          if (handoff !== "sent") return handoff
         }
         if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
         if (live) { wakes.acknowledge(batch.id); rooms.clearWakeWarning(roomId, target) }
@@ -179,16 +235,28 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       await Promise.all(rooms.wakes.list(sessionId).map(({ roomId, target }) => rooms.recoverWake(roomId, target)))
     }
 
-    ctx.on("agent/created", async ({ agent }) => { await attach(agent); return undefined })
+    const attachOnLifecycle = (agent: SessionAgent) => attach(agent).catch(() => {
+      if (live) console.error("Bureau could not restore a task session scope", { sessionId: agent.id })
+    })
+    ctx.on("agent/created", async ({ agent }) => { await attachOnLifecycle(agent); return undefined })
     ctx.on("agent/disposed", ({ agent }) => { detach(agent) })
     const recoverSoon = (sessionId: string) => {
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
     // The turn boundary itself may precede driver quiescence; idle is the final gate.
-    ctx.on("session/event", (session, event) => { if (event.type === "turn/end") recoverSoon(session.header.id) })
+    ctx.on("session/event", (session, event) => {
+      if (event.type !== "turn/end" || !live) return
+      const sessionId = session.header.id
+      void bureau.handleTurnEnd(sessionId, event.data)
+        .catch(() => { if (live) console.error("Bureau could not record task turn failure", { sessionId }) })
+        .finally(() => recoverSoon(sessionId))
+    })
     ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") recoverSoon(agent.id) })
     ctx.effect(() => {
-      void bureau.rooms().then(rooms => rooms.pruneTaskSessions()).then(() => Promise.all(ctx.agents.list().map(attach)))
+      void bureau.rooms().then(async () => {
+        if (!live) return
+        await Promise.all(ctx.agents.list().map(attachOnLifecycle))
+      })
         .then(() => recover())
         .catch(error => { if (live) console.error("Bureau could not restore task session scopes", error) })
       return () => {
