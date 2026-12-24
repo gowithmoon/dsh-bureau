@@ -1,0 +1,378 @@
+import { randomUUID } from "node:crypto"
+import { progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage } from "../shared/rooms.js"
+import type { Workspace } from "../shared/coordinator.js"
+import type { BureauStorage } from "./bureau-storage.js"
+import type { createDirectory } from "./directory.js"
+import { decodeDepartment, decodeEmployee } from "./directory-validation.js"
+import type { openRoomMessages } from "./room-messages.js"
+import { serialQueue, StorageError } from "./storage.js"
+import type { WakeWarning } from "../shared/rooms.js"
+import { memberHistory } from "./member-history.js"
+
+const messages = {
+  unknown_caller: "This operation requires a Bureau coordinator conversation.",
+  invalid_workspace: "Choose a workspace registered in DSH.",
+  invalid_input: "Check the room operation parameters.",
+  unknown_room: "This room does not exist.",
+  unknown_employee: "An employee does not exist.",
+  disabled_employee: "A disabled employee cannot join a room.",
+  forbidden: "This room belongs to another coordinator conversation.",
+  room_archived: "Archived rooms cannot be changed.",
+} as const
+export class RoomError extends Error {
+  constructor(readonly code: keyof typeof messages) { super(messages[code]) }
+}
+
+function isId(value: unknown): value is string { return typeof value === "string" && !!value.trim() }
+function ids(value: unknown, allowOmitted = false): string[] {
+  if (allowOmitted && value === undefined) return []
+  if (!Array.isArray(value) || !value.every(isId)) throw new RoomError("invalid_input")
+  return [...new Set(value)]
+}
+function title(value: unknown) {
+  if (typeof value !== "string" || !value.trim()) throw new RoomError("invalid_input")
+  return value.trim()
+}
+function integer(value: unknown, fallback: number, min: number, max: number) {
+  if (value === undefined) return fallback
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) throw new RoomError("invalid_input")
+  return value
+}
+interface MessageInput { content?: unknown; mentions?: unknown; kind?: unknown }
+export type RoomWake = {
+  room: Room; target: string; reason: "mention" | "report" | "user"
+  author: Pick<RoomMessage, "senderKind" | "senderName">
+}
+export type { WakeWarning } from "../shared/rooms.js"
+interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
+interface RoomSession { roomId: string; employeeId: string; sessionId: string }
+function decodeSession(value: unknown): RoomSession {
+  const v = value as Partial<RoomSession> | null
+  if (!v || !isId(v.roomId) || !isId(v.employeeId) || !isId(v.sessionId)) throw new StorageError("storage_invalid")
+  return v as RoomSession
+}
+const cursorKey = (roomId: string, sessionId: string) => Buffer.from(JSON.stringify([roomId, sessionId])).toString("base64url")
+function steps(value: unknown): ProgressCard["steps"] {
+  if (!Array.isArray(value) || value.length > 20) throw new RoomError("invalid_input")
+  return value.map((step: Partial<ProgressCard["steps"][number]> | null) => {
+    if (!step || !isId(step.title) || step.title.length > 200 || !step.status || !progressStatuses.includes(step.status) ||
+      (step.detail !== undefined && (typeof step.detail !== "string" || step.detail.length > 2000)))
+      throw new RoomError("invalid_input")
+    return { title: step.title.trim(), status: step.status, ...(step.detail !== undefined && { detail: step.detail }) }
+  })
+}
+function decodeProgress(value: unknown): ProgressCard {
+  const v = value as Partial<ProgressCard> | null
+  if (!v || !isId(v.roomId) || typeof v.updatedAt !== "number" || !Number.isSafeInteger(v.updatedAt))
+    throw new StorageError("storage_invalid")
+  try { return { roomId: v.roomId, updatedAt: v.updatedAt, steps: steps(v.steps) } }
+  catch { throw new StorageError("storage_invalid") }
+}
+function decodeCursor(value: unknown): ReadCursor {
+  const v = value as Partial<ReadCursor> | null
+  if (!v || !isId(v.roomId) || !isId(v.sessionId) || typeof v.lastReadSeq !== "number" ||
+      !Number.isSafeInteger(v.lastReadSeq) || v.lastReadSeq < 1) throw new StorageError("storage_invalid")
+  return v as ReadCursor
+}
+function decodeRoom(value: unknown): Room {
+  const v = value as Partial<Room> | null
+  if (!v || !isId(v.id) || !isId(v.title) || !isId(v.ownerSessionId) || !isId(v.workspacePath) ||
+    !Array.isArray(v.participantIds) || !v.participantIds.every(isId) || new Set(v.participantIds).size !== v.participantIds.length ||
+    typeof v.archived !== "boolean" || !Number.isSafeInteger(v.createdAt) || !Number.isSafeInteger(v.updatedAt))
+    throw new StorageError("storage_invalid")
+  return v as Room
+}
+
+interface Dependencies {
+  storage: BureauStorage
+  messages: ReturnType<typeof openRoomMessages>
+  directory: ReturnType<typeof createDirectory>
+  isCoordinator(id: string): Promise<boolean>
+  isDirect?(id: string): Promise<boolean>
+  workspaces(): Promise<readonly Workspace[]>
+  onChange?(id: string): void
+  wake?(request: RoomWake): Promise<WakeWarning | "skipped" | undefined>
+  onTaskRemoved?(sessionId: string): void
+}
+
+export function createRooms(deps: Dependencies) {
+  const table = deps.storage.table("rooms", decodeRoom)
+  const employees = deps.storage.table("employees", decodeEmployee)
+  const departments = deps.storage.table("departments", decodeDepartment)
+  const run = serialQueue()
+  function records() {
+    return table.entries().map(([key, room]) => {
+      if (key !== room.id) throw new StorageError("storage_invalid")
+      return room
+    })
+  }
+  function find(roomId: unknown) {
+    const room = records().find(item => item.id === roomId)
+    if (!room) throw new RoomError("unknown_room")
+    return room
+  }
+  async function requireCoordinator(sessionId: unknown) {
+    if (!isId(sessionId) || !await deps.isCoordinator(sessionId)) throw new RoomError("unknown_caller")
+    return sessionId
+  }
+  function eligible(participantIds: string[]) {
+    const people = new Map(employees.entries())
+    for (const id of participantIds) {
+      const person = people.get(id)
+      if (!person) throw new RoomError("unknown_employee")
+      if (person.disabled) throw new RoomError("disabled_employee")
+    }
+  }
+  function assertEditable(room: Room) {
+    if (room.archived) throw new RoomError("room_archived")
+  }
+  // Room membership mutations share the directory queue with employee deletion.
+  // The lock order is directory then room, including the deletion callback.
+  const membership = <T>(task: () => Promise<T>) => deps.directory.withEmployeeRecords(() => run(task))
+  const cursors = deps.storage.table("read_cursors", decodeCursor)
+  const sessions = deps.storage.table("room_sessions", decodeSession)
+  const progress = deps.storage.table("progress", decodeProgress)
+  function taskRecords() {
+    const pairs = new Set<string>()
+    return sessions.entries().map(([key, binding]) => {
+      const pair = JSON.stringify([binding.roomId, binding.employeeId])
+      if (key !== binding.sessionId || pairs.has(pair)) throw new StorageError("storage_invalid")
+      pairs.add(pair)
+      return binding
+    })
+  }
+  async function otherRole(sessionId: string) {
+    return await deps.isCoordinator(sessionId) || await deps.isDirect?.(sessionId)
+  }
+  async function verifiedTask(binding: RoomSession | undefined) {
+    if (!binding) return
+    const employee = employees.get(binding.employeeId)
+    const room = table.get(binding.roomId)
+    if (room?.id !== binding.roomId || employee?.id !== binding.employeeId ||
+      !room.participantIds.includes(binding.employeeId) || await otherRole(binding.sessionId)) return
+    return { ...binding, workspacePath: room.workspacePath, archived: room.archived }
+  }
+  async function dropTask(binding: RoomSession) {
+    await memberHistory(deps.storage).put(binding.sessionId, true)
+    await cursors.delete(cursorKey(binding.roomId, binding.sessionId))
+    await sessions.delete(binding.sessionId)
+    deps.onTaskRemoved?.(binding.sessionId)
+  }
+  function details(room: Room): RoomDetails {
+    const people = new Map(employees.entries())
+    const names = new Map(departments.entries().map(([id, item]) => [id, item.name]))
+    const wakeWarnings = deps.messages.wakes.warnings(room.id)
+    return { room, progress: progress.get(room.id) ?? null, ...(wakeWarnings.length && { wakeWarnings }), participants: room.participantIds.flatMap(id => {
+      const employee = people.get(id)
+      return employee ? [{ id, name: employee.name, title: employee.title,
+        departments: employee.departmentIds.flatMap(key => names.has(key) ? [names.get(key)!] : []) }] : []
+    }) }
+  }
+  async function ownedRoom(sessionId: unknown, roomId: unknown) {
+    const owner = await requireCoordinator(sessionId)
+    const room = find(roomId)
+    if (room.ownerSessionId !== owner) throw new RoomError("forbidden")
+    return room
+  }
+  async function roomCaller(sessionId: unknown, roomId: unknown) {
+    if (!isId(sessionId)) throw new RoomError("unknown_caller")
+    if (await deps.isCoordinator(sessionId)) {
+      const room = find(roomId)
+      if (room.ownerSessionId !== sessionId) throw new RoomError("forbidden")
+      return { room, sessionId, author: { senderKind: "coordinator" } as const }
+    }
+    const binding = taskRecords().find(row => row.sessionId === sessionId)
+    if (!binding) throw new RoomError("unknown_caller")
+    if (binding.roomId !== roomId) throw new RoomError("forbidden")
+    const room = find(roomId)
+    const employee = employees.get(binding.employeeId)
+    if (employee?.id !== binding.employeeId || !room.participantIds.includes(employee.id) || await deps.isDirect?.(sessionId))
+      throw new RoomError("forbidden")
+    if (employee.disabled) throw new RoomError("disabled_employee")
+    return { room, sessionId, author: { senderKind: "employee", senderEmployeeId: employee.id, senderName: employee.name } as const }
+  }
+  function withAuthors(page: MessagePage): MessagePage {
+    return { ...page, messages: page.messages.map(item => item.senderEmployeeId
+      ? { ...item, senderDeleted: !employees.get(item.senderEmployeeId) } : item) }
+  }
+  function post(room: Room, input: MessageInput, author: Pick<RoomMessage, "senderKind" | "senderEmployeeId" | "senderName">) {
+    assertEditable(room)
+    const { content, kind = "text" } = input
+    if (typeof content !== "string" || !content.trim() || content.length > 32_000 ||
+      (kind !== "text" && !(kind === "report" && author.senderKind === "employee"))) throw new RoomError("invalid_input")
+    const mentions = ids(input.mentions, true)
+    if (mentions.some(id => id !== "coordinator" && !room.participantIds.includes(id))) throw new RoomError("invalid_input")
+    const targets = new Map<string, RoomWake["reason"]>(mentions.map(id => [id, "mention"]))
+    if (kind === "report") targets.set("coordinator", "report")
+    if (author.senderKind === "user" && !mentions.length) targets.set("coordinator", "user")
+    targets.delete(author.senderKind === "coordinator" ? "coordinator" : author.senderEmployeeId ?? "")
+    const requests = [...targets].flatMap(([target, reason]): RoomWake[] => {
+      if (target !== "coordinator" && employees.get(target)?.disabled !== false) return []
+      return [{ room, target, reason, author: { senderKind: author.senderKind, senderName: author.senderName } }]
+    })
+    const saved = deps.messages.append(room.id, { content, mentions, kind, ...author }, deps.wake ? requests : [])
+    deps.onChange?.(room.id)
+    return { saved, requests }
+  }
+  async function deliver(request: RoomWake): Promise<WakeWarning | "skipped" | undefined> {
+    let result
+    try { result = await deps.wake?.(request) } catch { result = "wake_failed" as const }
+    if (result && result !== "skipped" && await canDispatch(request.room.id, request.target === "coordinator" ? undefined : request.target)) {
+      if (deps.messages.wakes.warn(request.room.id, request.target, result)) deps.onChange?.(request.room.id)
+    }
+    return result
+  }
+  const canDispatch = (roomId: string, employeeId?: string) => membership(async () => {
+    const room = table.get(roomId)
+    if (room?.id !== roomId || room.archived) return false
+    if (employeeId === undefined) return true
+    const employee = employees.get(employeeId)
+    return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
+  })
+  function scheduleDelivery({ saved, requests }: ReturnType<typeof post>) {
+    if (deps.wake && requests.length) setImmediate(() => {
+      for (const request of requests) void deliver(request).catch(error =>
+        console.error("Bureau background wake failed", { roomId: request.room.id, target: request.target }, error))
+    })
+    return saved
+  }
+  async function notify({ saved, requests }: ReturnType<typeof post>) {
+    const notified: string[] = []
+    const warnings: { target: string; code: WakeWarning }[] = []
+    const wake = deps.wake
+    if (wake) {
+      const outcomes = await Promise.all(requests.map(deliver))
+      requests.forEach(({ target }, index) => {
+        const code = outcomes[index]
+        if (code === undefined) notified.push(target)
+        else if (code !== "skipped") warnings.push({ target, code })
+      })
+    }
+    return { ...saved, notified, ...(warnings.length && { warnings }) }
+  }
+  return {
+    wakes: deps.messages.wakes,
+    wasMember: (id: string) => memberHistory(deps.storage).get(id) === true,
+    clearWakeWarning(roomId: string, target: string) {
+      if (deps.messages.wakes.clearWarning(roomId, target)) deps.onChange?.(roomId)
+    },
+    async recoverWake(roomId: string, target: string) {
+      const batch = deps.messages.wakes.next(roomId, target)
+      if (batch) await deliver({ room: find(roomId), target, reason: batch.reason,
+        author: { senderKind: batch.senderKind, senderName: batch.senderName ?? undefined } })
+    },
+    async taskSession(sessionId: string) {
+      // DSH awaits agent/created while a direct open can hold its queue.
+      // Unbound agents have no task scope to restore; do not wait for directory deletion.
+      if (!sessions.get(sessionId)) return
+      return membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId)))
+    },
+    taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
+      verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
+    canDispatch,
+    pruneTaskSessions: () => membership(async () => {
+      for (const binding of taskRecords()) {
+        const room = table.get(binding.roomId)
+        if (room?.id !== binding.roomId || !room.participantIds.includes(binding.employeeId) ||
+          employees.get(binding.employeeId)?.id !== binding.employeeId) await dropTask(binding)
+      }
+    }),
+    setProgress: (sessionId: unknown, roomId: unknown, value: unknown) => run(async () => {
+      const room = await ownedRoom(sessionId, roomId)
+      assertEditable(room)
+      const card = { roomId: room.id, updatedAt: Date.now(), steps: steps(value) }
+      await progress.put(room.id, card)
+      deps.onChange?.(room.id)
+      return { roomId: card.roomId, updatedAt: card.updatedAt }
+    }),
+    bindRoomSession: (roomId: string, employeeId: string, sessionId: string) => membership(async () => {
+      const room = find(roomId)
+      assertEditable(room)
+      if (!room.participantIds.includes(employeeId)) throw new RoomError("forbidden")
+      eligible([employeeId])
+      if (!isId(sessionId) || await otherRole(sessionId)) throw new RoomError("invalid_input")
+      const existing = taskRecords().find(item => item.sessionId === sessionId ||
+        (item.roomId === roomId && item.employeeId === employeeId))
+      if (existing && (existing.roomId !== roomId || existing.employeeId !== employeeId || existing.sessionId !== sessionId))
+        throw new RoomError("forbidden")
+      if (!existing) await sessions.put(sessionId, { roomId, employeeId, sessionId })
+    }),
+    postUserMessage: (roomId: unknown, input: MessageInput) =>
+      run(async () => post(find(roomId), input, { senderKind: "user" })).then(notify),
+    queueUserMessage: (roomId: unknown, input: MessageInput) =>
+      run(async () => post(find(roomId), input, { senderKind: "user" })).then(scheduleDelivery),
+    sendMessage: (sessionId: unknown, roomId: unknown, input: MessageInput) => membership(async () => {
+      const { room, author } = await roomCaller(sessionId, roomId)
+      return post(room, input, author)
+    }).then(scheduleDelivery),
+    readMessages: (roomId: unknown, input: { beforeSeq?: unknown; afterSeq?: unknown; limit?: unknown }) => membership(async () => {
+      const room = find(roomId)
+      const { beforeSeq, afterSeq } = input
+      if (beforeSeq !== undefined && afterSeq !== undefined) throw new RoomError("invalid_input")
+      const limit = integer(input.limit, 50, 1, 100)
+      return withAuthors(afterSeq === undefined
+        ? deps.messages.page(room.id, "before", integer(beforeSeq, Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER), limit)
+        : deps.messages.page(room.id, "after", integer(afterSeq, 0, 0, Number.MAX_SAFE_INTEGER), limit))
+    }),
+    readRoom: (caller: unknown, roomId: unknown, input: { afterSeq?: unknown; limit?: unknown }) => membership(async () => {
+      const { room, sessionId } = await roomCaller(caller, roomId)
+      const key = cursorKey(room.id, sessionId)
+      const automatic = input.afterSeq === undefined
+      const afterSeq = automatic ? cursors.get(key)?.lastReadSeq ?? 0 : integer(input.afterSeq, 0, 0, Number.MAX_SAFE_INTEGER)
+      const page = deps.messages.page(room.id, "after", afterSeq, integer(input.limit, 50, 1, 100))
+      const nextAfterSeq = page.messages.at(-1)?.seq ?? afterSeq
+      if (automatic && nextAfterSeq > afterSeq) await cursors.put(key, { roomId: room.id, sessionId, lastReadSeq: nextAfterSeq })
+      return { ...details(room), ...withAuthors(page), nextAfterSeq }
+    }),
+    requireCoordinator,
+    workspaces: deps.workspaces,
+    create: (sessionId: unknown, input: { title?: unknown; workspacePath?: unknown; participantIds?: unknown }) => membership(async () => {
+      const ownerSessionId = await requireCoordinator(sessionId)
+      const workspace = (await deps.workspaces()).find(item => item.path === input.workspacePath)
+      if (!workspace) throw new RoomError("invalid_workspace")
+      const participantIds = ids(input.participantIds, true)
+      eligible(participantIds)
+      const now = Date.now()
+      const room: Room = { id: randomUUID(), title: title(input.title), workspacePath: workspace.path,
+        ownerSessionId, participantIds, archived: false, createdAt: now, updatedAt: now }
+      await table.put(room.id, room)
+      deps.onChange?.(room.id)
+      return room
+    }),
+    addParticipants: (sessionId: unknown, roomId: unknown, employeeIds: unknown) => membership(async () => {
+      const owner = await requireCoordinator(sessionId)
+      const room = find(roomId)
+      if (room.ownerSessionId !== owner) throw new RoomError("forbidden")
+      assertEditable(room)
+      const newIds = ids(employeeIds)
+      eligible(newIds)
+      const participantIds = [...new Set([...room.participantIds, ...newIds])]
+      if (participantIds.length === room.participantIds.length) return room
+      const next = { ...room, participantIds, updatedAt: Date.now() }
+      await table.put(room.id, next)
+      deps.onChange?.(room.id)
+      return next
+    }),
+    list: (options: { includeArchived?: boolean } = {}) => run(async () => records()
+      .filter(room => options.includeArchived || !room.archived)
+      .map(room => ({ ...room, lastMessageAt: deps.messages.latestAt(room.id) }))
+      .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt) || a.id.localeCompare(b.id))),
+    details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId))),
+    rename: (roomId: unknown, value: unknown) => run(async () => {
+      const room = find(roomId)
+      assertEditable(room)
+      const next = { ...room, title: title(value), updatedAt: Date.now() }
+      await table.put(room.id, next)
+      deps.onChange?.(room.id)
+      return next
+    }),
+    removeEmployee: (employeeId: string) => run(async () => {
+      deps.messages.wakes.cancelEmployee(employeeId)
+      for (const session of taskRecords()) if (session.employeeId === employeeId) await dropTask(session)
+      for (const room of records()) if (room.participantIds.includes(employeeId)) {
+        await table.put(room.id, { ...room, participantIds: room.participantIds.filter(id => id !== employeeId), updatedAt: Date.now() })
+        deps.onChange?.(room.id)
+      }
+    }),
+  }
+}

@@ -1,0 +1,316 @@
+import { afterEach, expect, it, vi } from "vitest"
+import { createServer } from "node:http"
+import { once } from "node:events"
+import { DatabaseSync } from "node:sqlite"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { openRoomMessages } from "../src/host/room-messages.js"
+import { createBureau } from "../src/host/bureau.js"
+import { memoryBureauStorage } from "../src/host/bureau-storage.js"
+import { createDirectory } from "../src/host/directory.js"
+import { createRooms } from "../src/host/rooms.js"
+import { roomsHandler } from "../src/host/rooms-http.js"
+
+const cleanup: (() => void)[] = []
+afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose() })
+
+function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<typeof createRooms>[0]["wake"]) {
+  const temp = mkdtempSync(join(tmpdir(), "bureau-rooms-"))
+  cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
+  let messages: ReturnType<typeof openRoomMessages> | undefined
+  const close = () => { messages?.close(); messages = undefined }
+  cleanup.push(close)
+  const storage = memoryBureauStorage()
+  const open = () => {
+    const directory = createDirectory({ storage, skills: { list: async () => [] }, mcp: { list: async () => [] },
+      async onEmployeeDelete(id) { await rooms.removeEmployee(id); await beforeEmployeeDelete?.() } })
+    const rooms = createRooms({ storage, directory, messages: messages ??= openRoomMessages(join(temp, "messages.db")),
+      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake,
+      workspaces: async () => [{ path: "/registered", name: "Registered" }],
+    })
+    return createBureau({ storage: { ready: async () => true } }, {
+      storage: async () => storage, directory: async () => directory, rooms: async () => rooms,
+    })
+  }
+  const sql = (statement: string) => {
+    const db = new DatabaseSync(join(temp, "messages.db"))
+    try { db.exec(statement) } finally { db.close() }
+  }
+  return { open, close, storage, sql }
+}
+
+it("rejects a send when its durable intent cannot be stored and admits a clean retry", async () => {
+  const wake = vi.fn().mockResolvedValue(undefined)
+  const { open, sql } = fixture(undefined, wake)
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered" })
+  sql("CREATE TRIGGER refuse_wake BEFORE INSERT ON wakes BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END")
+  const input = { content: "Retry this" }
+  await expect(rooms.queueUserMessage(room.id, input)).rejects.toThrow("queue unavailable")
+  expect((await rooms.readMessages(room.id, {})).messages).toEqual([])
+  expect(wake).not.toHaveBeenCalled()
+  sql("DROP TRIGGER refuse_wake")
+  expect(await rooms.queueUserMessage(room.id, input)).toMatchObject({ seq: 1 })
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
+})
+
+it("acknowledges a tool send before delivery and keeps it recoverable if the warning write fails", async () => {
+  let finish!: (result: "session_unavailable") => void
+  const result = new Promise<"session_unavailable">(resolve => { finish = resolve })
+  const wake = vi.fn().mockReturnValueOnce(result).mockResolvedValue(undefined)
+  const { open, close, sql } = fixture(undefined, wake)
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [member!.id] })
+  sql("CREATE TRIGGER refuse_warning BEFORE INSERT ON wake_warnings BEGIN SELECT RAISE(ABORT, 'warning unavailable'); END")
+  const log = vi.spyOn(console, "error").mockImplementation(() => {})
+  try {
+    expect(await rooms.sendMessage("coordinator-a", room.id, { content: "Do work", mentions: [member!.id] }))
+      .toEqual({ seq: 1, messageId: expect.any(String) })
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce())
+    finish("session_unavailable")
+    await vi.waitFor(() => expect(log).toHaveBeenCalled())
+    close()
+    const reopened = await open().rooms()
+    expect((await reopened.readMessages(room.id, {})).messages).toMatchObject([{ content: "Do work" }])
+    await reopened.recoverWake(room.id, member!.id)
+    expect(wake).toHaveBeenCalledTimes(2)
+  } finally { finish("session_unavailable"); log.mockRestore() }
+}, 1000)
+
+it("returns a successful HTTP send before delivery finishes and exposes a later delivery failure across reopen", async () => {
+  let finish!: (value: "session_unavailable") => void
+  const delivery = new Promise<"session_unavailable">(resolve => { finish = resolve })
+  const { open, close } = fixture(undefined, () => delivery)
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered" })
+  const server = createServer((req, res) => void roomsHandler(bureau)(req, res, { principal: { kind: "owner" } }))
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  cleanup.push(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  const url = `http://127.0.0.1:${address.port}/api/bureau/rooms`
+  try {
+    const post = (body: string) => fetch(url, { method: "POST", signal: AbortSignal.timeout(700),
+      headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" }, body })
+    expect((await post("{")).status).toBe(400)
+    expect((await post(JSON.stringify({ content: "字".repeat(70_000) }))).status).toBe(413)
+    const response = await post(JSON.stringify({ action: "send", roomId: room.id, content: "Save first", mentions: ["coordinator"] }))
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual({ messageId: expect.any(String), seq: 1 })
+    expect(await (await fetch(`${url}?id=${room.id}&view=messages`)).json()).toMatchObject({
+      messages: [{ content: "Save first", mentions: ["coordinator"] }],
+    })
+    finish("session_unavailable")
+    await vi.waitFor(async () => {
+      expect(await (await fetch(`${url}?id=${room.id}`)).json()).toMatchObject({
+        wakeWarnings: [{ target: "coordinator", code: "session_unavailable" }],
+      })
+    })
+    close()
+    expect(await (await open().rooms()).details(room.id)).toMatchObject({
+      wakeWarnings: [{ target: "coordinator", code: "session_unavailable" }],
+    })
+  } finally { finish("session_unavailable") }
+})
+
+it("wakes only the eligible targets after saving, without passing the message body to delivery", async () => {
+  const wake = vi.fn<NonNullable<Parameters<typeof createRooms>[0]["wake"]>>().mockResolvedValue(undefined)
+  const bureau = fixture(undefined, wake).open()
+  const rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [lin, sam] } = await directory.setEmployees([{ name: "Lin" }, { name: "Sam" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id, sam!.id] })
+  await rooms.bindRoomSession(room.id, lin!.id, "room-session")
+  await directory.setEmployees([{ id: sam!.id, disabled: true }])
+  wake.mockImplementation(async () => {
+    expect((await rooms.readMessages(room.id, {})).messages.length).toBeGreaterThan(0)
+    return undefined
+  })
+  expect(await rooms.postUserMessage(room.id, { content: "secret", mentions: [lin!.id, lin!.id, sam!.id] }))
+    .toMatchObject({ notified: [lin!.id] })
+  expect(await rooms.postUserMessage(room.id, { content: "secret" })).toMatchObject({ notified: ["coordinator"] })
+  expect(await rooms.sendMessage("room-session", room.id, { kind: "report", content: "secret", mentions: [lin!.id, "coordinator"] }))
+    .toMatchObject({ seq: 3 })
+  expect(await rooms.sendMessage("coordinator-a", room.id, { content: "secret", mentions: ["coordinator", lin!.id] }))
+    .toMatchObject({ seq: 4 })
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(4))
+  expect(wake.mock.calls.map(([request]) => [request.target, request.reason])).toEqual([
+    [lin!.id, "mention"], ["coordinator", "user"], ["coordinator", "report"], [lin!.id, "mention"],
+  ])
+  expect(JSON.stringify(wake.mock.calls)).not.toContain("secret")
+})
+
+it("returns a wake warning without rolling back, and does not deliver for archived rooms", async () => {
+  const wake = vi.fn().mockRejectedValue(new Error("offline"))
+  const { open, storage } = fixture(undefined, wake)
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  expect(await rooms.postUserMessage(room.id, { content: "Keep this" })).toMatchObject({ seq: 1, notified: [],
+    warnings: [{ code: "wake_failed", target: "coordinator" }] })
+  expect((await rooms.readMessages(room.id, {})).messages).toMatchObject([{ content: "Keep this" }])
+  await storage.table("rooms", value => value).put(room.id, { ...room, archived: true })
+  await expect(rooms.postUserMessage(room.id, { content: "Do not send" })).rejects.toMatchObject({ code: "room_archived" })
+  expect(wake).toHaveBeenCalledTimes(1)
+})
+
+it("verifies room session identity across reopen and rejects bindings to other conversation roles", async () => {
+  const { open } = fixture()
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id] })
+  await expect(rooms.bindRoomSession(room.id, lin!.id, "coordinator-a")).rejects.toMatchObject({ code: "invalid_input" })
+  await rooms.bindRoomSession(room.id, lin!.id, "task-session")
+  const reopened = await open().rooms()
+  expect(await reopened.taskSession("task-session")).toMatchObject({ roomId: room.id, employeeId: lin!.id, workspacePath: "/registered" })
+  expect(await reopened.taskSession("unrelated-session")).toBeUndefined()
+  await (await bureau.directory()).setEmployees([{ id: lin!.id, disabled: true }])
+  expect(await reopened.canDispatch(room.id, lin!.id)).toBe(false)
+  expect(await reopened.taskSession("task-session")).toMatchObject({ employeeId: lin!.id })
+  await (await bureau.directory()).execute({ action: "employee.delete", id: lin!.id, confirmed: true })
+  expect(await reopened.taskSession("task-session")).toBeUndefined()
+})
+
+it("binds a coordinator-created room to a registered workspace and restores it through the room list", async () => {
+  const { open } = fixture()
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "  Release  ", workspacePath: "/registered" })
+  const restarted = await open().rooms()
+  expect(await restarted.list()).toEqual([expect.objectContaining({ id: room.id, title: "Release",
+    ownerSessionId: "coordinator-a", workspacePath: "/registered", archived: false, participantIds: [] })])
+})
+
+it("lists rooms by latest message and not later title edits", async () => {
+  const clock = vi.spyOn(Date, "now")
+  try {
+    const rooms = await fixture().open().rooms()
+    clock.mockReturnValue(100)
+    const first = await rooms.create("coordinator-a", { title: "First", workspacePath: "/registered" })
+    clock.mockReturnValue(200)
+    const second = await rooms.create("coordinator-a", { title: "Second", workspacePath: "/registered" })
+    expect((await rooms.list()).map(r => r.id)).toEqual([second.id, first.id])
+    clock.mockReturnValue(300)
+    await rooms.postUserMessage(first.id, { content: "Latest activity" })
+    clock.mockReturnValue(400)
+    await rooms.rename(second.id, "Edited")
+    expect((await rooms.list()).map(r => r.id)).toEqual([first.id, second.id])
+  } finally { clock.mockRestore() }
+})
+
+it("rejects unauthorized callers, unregistered workspaces and ineligible participants without changing the room", async () => {
+  const bureau = fixture().open()
+  const directory = await bureau.directory()
+  const rooms = await bureau.rooms()
+  const create = (caller: unknown, workspacePath: string, participantIds: string[] = []) =>
+    rooms.create(caller, { title: "Release", workspacePath, participantIds })
+  const disabled = (await directory.execute({ action: "employee.create", input: { name: "Off duty", disabled: true } })).employees[0]!
+  await expect(create(undefined, "/registered")).rejects.toMatchObject({ code: "unknown_caller" })
+  await expect(create("ordinary", "/registered")).rejects.toMatchObject({ code: "unknown_caller" })
+  await expect(create("coordinator-a", "/outside")).rejects.toMatchObject({ code: "invalid_workspace" })
+  await expect(create("coordinator-a", "/registered", ["missing"])).rejects.toMatchObject({ code: "unknown_employee" })
+  await expect(create("coordinator-a", "/registered", [disabled.id])).rejects.toMatchObject({ code: "disabled_employee" })
+  expect(await rooms.list()).toEqual([])
+  const room = await create("coordinator-a", "/registered")
+  await expect(rooms.addParticipants("coordinator-b", room.id, [])).rejects.toMatchObject({ code: "forbidden" })
+  await expect(rooms.addParticipants("coordinator-a", room.id, [disabled.id])).rejects.toMatchObject({ code: "disabled_employee" })
+  expect((await rooms.details(room.id)).room.participantIds).toEqual([])
+})
+
+it("recruits through the shared directory, selects existing members and removes deleted participants", async () => {
+  const bureau = fixture().open()
+  const directory = await bureau.directory()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [lin, sam] } = await directory.setEmployees([
+    { name: "Lin", title: "Lead", departmentIds: ["product"] }, { name: "Sam" },
+  ])
+  await expect(directory.setEmployees([{ name: "Missing skill", skills: ["missing"] }]))
+    .rejects.toMatchObject({ code: "unknown_skill" })
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id, lin!.id] })
+  await rooms.addParticipants("coordinator-a", room.id, [lin!.id, sam!.id])
+  expect((await rooms.details(room.id)).participants).toEqual([
+    { id: lin!.id, name: "Lin", title: "Lead", departments: ["Product"] },
+    { id: sam!.id, name: "Sam", title: "", departments: [] },
+  ])
+  await directory.execute({ action: "employee.delete", id: lin!.id, confirmed: true })
+  expect((await rooms.details(room.id)).room.participantIds).toEqual([sam!.id])
+})
+
+it("paginates in sequence order, remembers tool reads across restart, and does not mark UI or explicit history reads as read", async () => {
+  const { open, close } = fixture()
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  for (const content of ["One", "Two", "Three", "Four"]) await rooms.postUserMessage(room.id, { content })
+  const page = await rooms.readMessages(room.id, { limit: 2, beforeSeq: 4 })
+  expect(page.messages.map(item => [item.seq, item.content])).toEqual([[2, "Two"], [3, "Three"]])
+  expect(page.hasMore).toBe(true)
+  const explicit = await rooms.readRoom("coordinator-a", room.id, { afterSeq: 2 })
+  expect(explicit.messages.map(item => item.seq)).toEqual([3, 4])
+  expect(await rooms.readRoom("coordinator-a", room.id, { limit: 2 })).toMatchObject({
+    messages: [{ seq: 1 }, { seq: 2 }], nextAfterSeq: 2, hasMore: true,
+  })
+  close()
+  const restarted = await open().rooms()
+  expect(await restarted.readRoom("coordinator-a", room.id, {})).toMatchObject({
+    messages: [{ seq: 3 }, { seq: 4 }], nextAfterSeq: 4, hasMore: false,
+  })
+  const next = await restarted.postUserMessage(room.id, { content: "Five" })
+  expect(next.seq).toBe(5)
+  expect((await restarted.readRoom("coordinator-a", room.id, {})).messages.map(item => item.seq)).toEqual([5])
+})
+
+it("keeps the original author name after employee rename and deletion and removes the room binding", async () => {
+  const bureau = fixture().open()
+  const rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [lin] } = await directory.setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id] })
+  await rooms.bindRoomSession(room.id, lin!.id, "room-session")
+  await rooms.sendMessage("room-session", room.id, { content: "First report", kind: "report" })
+  await directory.setEmployees([{ id: lin!.id, name: "Changed" }])
+  expect((await rooms.readMessages(room.id, {})).messages[0]).toMatchObject({ senderName: "Lin", senderDeleted: false })
+  await directory.execute({ action: "employee.delete", id: lin!.id, confirmed: true })
+  expect((await rooms.details(room.id)).participants).toEqual([])
+  expect((await rooms.readMessages(room.id, {})).messages[0]).toMatchObject({ senderName: "Lin", senderDeleted: true, content: "First report" })
+  await expect(rooms.readRoom("room-session", room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
+})
+
+it("returns a deleted author snapshot even if history is requested as soon as room references are cleaned up", async () => {
+  let reached!: () => void
+  let finish!: () => void
+  const cleanupReached = new Promise<void>(resolve => { reached = resolve })
+  const finishDeletion = new Promise<void>(resolve => { finish = resolve })
+  const bureau = fixture(async () => { reached(); await finishDeletion }).open()
+  const rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [lin] } = await directory.setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [lin!.id] })
+  await rooms.bindRoomSession(room.id, lin!.id, "room-session")
+  await rooms.sendMessage("room-session", room.id, { content: "Report", kind: "report" })
+  const deletion = directory.execute({ action: "employee.delete", id: lin!.id, confirmed: true })
+  await cleanupReached
+  const page = rooms.readMessages(room.id, {})
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+  } finally { finish() }
+  await deletion
+  expect((await page).messages[0]).toMatchObject({ senderName: "Lin", senderDeleted: true })
+})
+
+it("exposes an empty progress card and persists owner-only whole-card replacement", async () => {
+  const { open } = fixture()
+  const rooms = await open().rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  expect((await rooms.details(room.id)).progress).toBeNull()
+  await expect(rooms.setProgress("coordinator-b", room.id, [])).rejects.toMatchObject({ code: "forbidden" })
+  await expect(rooms.setProgress("ordinary", room.id, [])).rejects.toMatchObject({ code: "unknown_caller" })
+  await rooms.setProgress("coordinator-a", room.id, [{ title: "Prepare", status: "running", detail: "Reviewing" }])
+  await expect(rooms.setProgress("coordinator-a", room.id, [{ title: "Bad", status: "other" }])).rejects.toMatchObject({ code: "invalid_input" })
+  expect((await rooms.details(room.id)).progress?.steps[0]?.title).toBe("Prepare")
+  await rooms.setProgress("coordinator-a", room.id, [{ title: "Release", status: "blocked" }])
+  expect((await (await open().rooms()).readRoom("coordinator-a", room.id, {})).progress?.steps).toEqual([{ title: "Release", status: "blocked" }])
+})

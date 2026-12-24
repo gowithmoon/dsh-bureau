@@ -1,0 +1,110 @@
+import { DatabaseSync } from "node:sqlite"
+import { randomUUID } from "node:crypto"
+import type { MessagePage, RoomMessage, WakeWarning } from "../shared/rooms.js"
+import { StorageError } from "./storage.js"
+import type { RoomWake } from "./rooms.js"
+
+type Row = Omit<RoomMessage, "mentions"> & { mentions: string }
+type WakeTarget = Pick<RoomWake, "target" | "reason" | "author">
+export type WakeBatch = {
+  id: string; roomId: string; target: string; reason: WakeTarget["reason"]; senderKind: RoomMessage["senderKind"];
+  senderName: string | null; sessionId: string | null; claimed: number
+}
+export function openRoomMessages(path: string) {
+  const db = new DatabaseSync(path)
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; BEGIN IMMEDIATE")
+    const version = db.prepare("PRAGMA user_version").get()?.user_version
+    if (version === 0) db.exec(`
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY, room_id TEXT NOT NULL, seq INTEGER NOT NULL,
+        sender_kind TEXT NOT NULL CHECK (sender_kind IN ('user','coordinator','employee','system')),
+        sender_employee_id TEXT, sender_name TEXT,
+        kind TEXT NOT NULL CHECK (kind IN ('text','report','system','error')),
+        content TEXT NOT NULL, mentions TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (room_id, seq)
+      );
+      PRAGMA user_version = 1;
+    `)
+    else if (version !== 1 && version !== 2 && version !== 3) throw new StorageError("storage_incompatible")
+    if (version === 0 || version === 1) db.exec(`
+      CREATE TABLE wakes (
+        id TEXT PRIMARY KEY, room_id TEXT NOT NULL, target TEXT NOT NULL,
+        reason TEXT NOT NULL, sender_kind TEXT NOT NULL, sender_name TEXT,
+        session_id TEXT, claimed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE UNIQUE INDEX pending_wakes ON wakes (room_id, target) WHERE claimed = 0;
+      CREATE UNIQUE INDEX claimed_wakes ON wakes (room_id, target) WHERE claimed = 1;
+      CREATE INDEX wakes_by_session ON wakes (session_id);
+      CREATE INDEX wakes_by_target ON wakes (target);
+      PRAGMA user_version = 2;
+    `)
+    if (version !== 3) db.exec(`
+      CREATE TABLE wake_warnings (room_id TEXT NOT NULL, target TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY (room_id, target));
+      PRAGMA user_version = 3;
+    `)
+    db.exec("COMMIT")
+    // The room/seq index supplies MAX and keyset pagination. A single statement assigns and inserts the next seq atomically.
+    const insert = db.prepare(`INSERT INTO messages
+      (id, room_id, seq, sender_kind, sender_employee_id, sender_name, kind, content, mentions, created_at)
+      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?) RETURNING seq`)
+    const select = `SELECT id, seq, sender_kind senderKind, sender_employee_id senderEmployeeId, sender_name senderName,
+      kind, content, mentions, created_at createdAt FROM messages WHERE room_id = ?`
+    const older = db.prepare(`${select} AND seq < ? ORDER BY seq DESC LIMIT ?`)
+    const newer = db.prepare(`${select} AND seq > ? ORDER BY seq ASC LIMIT ?`)
+    const latest = db.prepare("SELECT created_at AS at FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1")
+    const enqueue = db.prepare(`INSERT INTO wakes (id, room_id, target, reason, sender_kind, sender_name)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (room_id, target) WHERE claimed = 0 DO UPDATE SET
+      reason = excluded.reason, sender_kind = excluded.sender_kind, sender_name = excluded.sender_name`)
+    const next = db.prepare(`SELECT id, room_id roomId, target, reason, sender_kind senderKind, sender_name senderName,
+      session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
+    const all = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes")
+    const forSession = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes WHERE session_id = ?")
+    const bind = db.prepare("UPDATE wakes SET session_id = ? WHERE room_id = ? AND target = ? AND claimed = 0")
+    const claim = db.prepare("UPDATE wakes SET claimed = 1 WHERE id = ? AND session_id IS NOT NULL")
+    const acknowledge = db.prepare("DELETE FROM wakes WHERE id = ?")
+    const cancel = db.prepare("DELETE FROM wakes WHERE room_id = ? AND target = ?")
+    const cancelEmployee = db.prepare("DELETE FROM wakes WHERE target = ?")
+    const warn = db.prepare(`INSERT INTO wake_warnings (room_id, target, code) VALUES (?, ?, ?)
+      ON CONFLICT (room_id, target) DO UPDATE SET code = excluded.code WHERE code <> excluded.code`)
+    const clear = db.prepare("DELETE FROM wake_warnings WHERE room_id = ? AND target = ?")
+    const clearEmployee = db.prepare("DELETE FROM wake_warnings WHERE target = ?")
+    const warnings = db.prepare("SELECT target, code FROM wake_warnings WHERE room_id = ? ORDER BY target")
+    return {
+      latestAt: (roomId: string) => (latest.get(roomId) as { at: number } | undefined)?.at,
+      append(roomId: string, message: Omit<RoomMessage, "seq" | "id" | "createdAt">, targets: readonly WakeTarget[] = []) {
+        const messageId = randomUUID()
+        db.exec("BEGIN IMMEDIATE")
+        try {
+          const { seq } = insert.get(messageId, roomId, roomId, message.senderKind, message.senderEmployeeId ?? null,
+            message.senderName ?? null, message.kind, message.content, JSON.stringify(message.mentions), Date.now()) as { seq: number }
+          // A successful send always has durable delivery intent. Warning writes are not part of this transaction.
+          for (const { target, reason, author } of targets)
+            enqueue.run(randomUUID(), roomId, target, reason, author.senderKind, author.senderName ?? null)
+          db.exec("COMMIT")
+          return { messageId, seq }
+        } catch (error) { db.exec("ROLLBACK"); throw error }
+      },
+      wakes: {
+        next: (roomId: string, target: string) => next.get(roomId, target) as WakeBatch | undefined,
+        list: (sessionId?: string) => (sessionId === undefined ? all.all() : forSession.all(sessionId)) as Pick<WakeBatch, "roomId" | "target">[],
+        bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target) },
+        claim: (id: string) => { claim.run(id) },
+        acknowledge: (id: string) => { acknowledge.run(id) },
+        cancel: (roomId: string, target: string) => { cancel.run(roomId, target); clear.run(roomId, target) },
+        cancelEmployee: (id: string) => { cancelEmployee.run(id); clearEmployee.run(id) },
+        warn: (roomId: string, target: string, code: WakeWarning) => !!warn.run(roomId, target, code).changes,
+        clearWarning: (roomId: string, target: string) => !!clear.run(roomId, target).changes,
+        warnings: (roomId: string) => warnings.all(roomId) as { target: string; code: WakeWarning }[],
+      },
+      page(roomId: string, direction: "before" | "after", seq: number, limit: number): MessagePage {
+        const rows = (direction === "before" ? older : newer).all(roomId, seq, limit + 1) as unknown as Row[]
+        const messages = rows.slice(0, limit).map(({ senderName, senderEmployeeId, mentions, ...row }) => ({
+          ...row, senderName: senderName ?? undefined, senderEmployeeId: senderEmployeeId ?? undefined, mentions: JSON.parse(mentions) as string[],
+        }))
+        if (direction === "before") messages.reverse()
+        return { messages, hasMore: rows.length > limit }
+      },
+      close: () => db.close(),
+    }
+  } catch (error) { db.close(); throw error }
+}

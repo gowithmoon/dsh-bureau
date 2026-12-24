@@ -1,0 +1,125 @@
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { mkdir } from "node:fs/promises"
+import { join } from "node:path"
+import { installCoordinator } from "./coordinator-host.js"
+import { createMemberAttachment, installDirect } from "./direct-host.js"
+import { directBindings } from "./direct.js"
+import { installTaskHost } from "./task-host.js"
+import { coordinatorBindings } from "./coordinator.js"
+import { createRooms } from "./rooms.js"
+import { roomsHandler } from "./rooms-http.js"
+import { roomEventsPath, roomsPath } from "../shared/rooms.js"
+import { createRoomEvents } from "./room-events.js"
+import { openRoomMessages } from "./room-messages.js"
+import { createBureau } from "./bureau.js"
+import { openBureauStorage, type BureauStorageDomain } from "./bureau-storage.js"
+import { createDirectory } from "./directory.js"
+import { directoryHandler } from "./directory-http.js"
+import { directoryPath } from "../shared/directory.js"
+import { statusPath } from "../shared/status.js"
+
+interface HostContext {
+  effect(acquire: () => () => void | Promise<void>, label: string): unknown
+  provide(name: "bureau", value: ReturnType<typeof createBureau>): unknown
+  get(name: "storageDomain" | "skills" | "mcpManager" | "workspaceRegistry"): unknown
+  profileContext: { home: string }
+  inject(deps: ["webServer"], apply: (ctx: WebContext) => void): unknown
+  inject(...args: Parameters<Parameters<typeof installCoordinator>[0]["inject"]>): unknown
+  inject(...args: Parameters<Parameters<typeof installDirect>[0]["inject"]>): unknown
+  inject(...args: Parameters<Parameters<typeof installTaskHost>[0]["inject"]>): unknown
+}
+type Route = { kind: "exact"; path: string; auth: "required" } & (
+  | { resource(): Promise<Response> }
+  | { handler(req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }): Promise<void> }
+ )
+interface WebContext extends HostContext { webServer: { register(route: Route): () => void } }
+
+export function apply(ctx: HostContext): void {
+  const events = createRoomEvents()
+  let messageStore: Promise<ReturnType<typeof openRoomMessages>> | undefined
+  const messages = () => messageStore ??= (async () => {
+    const directory = join(ctx.profileContext.home, "data", "bureau")
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    return openRoomMessages(join(directory, "messages.db"))
+  })()
+  let opened: ReturnType<typeof openBureauStorage> | undefined
+  let directory: ReturnType<typeof createDirectory> | undefined
+  let rooms: ReturnType<typeof createRooms> | undefined
+  let disposed = false
+  const storage = async () => {
+    if (disposed) throw new Error("Bureau storage closed")
+    const facility = ctx.get("storageDomain") as BureauStorageDomain | undefined
+    if (!facility) throw new Error("Bureau storage unavailable")
+    return opened ??= openBureauStorage(facility)
+  }
+  ctx.effect(() => async () => {
+    disposed = true
+    events.close()
+    const db = await messageStore?.catch(() => undefined)
+    db?.close()
+    const handle = await opened?.catch(() => undefined)
+    await handle?.close()
+  }, "bureau: versioned storage")
+  const member = createMemberAttachment(ctx, storage)
+  const bindings = coordinatorBindings(storage)
+  const directs = directBindings(storage)
+  let task: ReturnType<typeof installTaskHost> | undefined
+  let direct: ReturnType<typeof installDirect>
+  const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() {
+    try { await storage(); await messages(); return true } catch { return false }
+  } } }, { storage, attachMember: member.attach, async directory() {
+    const store = await storage()
+    return directory ??= createDirectory({
+      storage: store,
+      onEmployeeChange: member.refresh,
+      async onEmployeeDelete(id) { await direct.removeEmployee(id); await (await bureau.rooms()).removeEmployee(id) },
+      skills: { async list() {
+        const registry = ctx.get("skills") as { list(): Promise<{ name: string }[]> }
+        return (await registry.list()).map(s => s.name)
+      } },
+      mcp: { async list() {
+        const manager = ctx.get("mcpManager") as { list(): { name: string; configured: boolean }[] }
+        return manager.list().filter(s => s.configured).map(s => s.name)
+      } },
+    })
+  }, async rooms() {
+    const store = await storage()
+    const people = await bureau.directory()
+    if (disposed) throw new Error("Bureau storage closed")
+    const db = await messages()
+    if (disposed) throw new Error("Bureau storage closed")
+    return rooms ??= createRooms({ storage: store, directory: people, messages: db, onChange: events.publish,
+      isCoordinator: async id => (await bindings.read()).some(item => item.sessionId === id),
+      isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
+      wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
+      onTaskRemoved: id => task?.release(id),
+      async workspaces() {
+        const registry = ctx.get("workspaceRegistry") as { list(): readonly { path: string; title: string }[] }
+        return registry.list().map(({ path, title }) => ({ path, name: title }))
+      },
+    })
+  } })
+  ctx.provide("bureau", bureau)
+  installCoordinator(ctx, bureau)
+  direct = installDirect(ctx, bureau.storage, member)
+  task = installTaskHost(ctx, bureau)
+
+  ctx.inject(["webServer"], (web) => {
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: roomsPath, auth: "required", handler: roomsHandler(bureau),
+    }), "bureau: rooms route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: roomEventsPath, auth: "required", handler: events.handler,
+    }), "bureau: room events route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: `/${statusPath}`, auth: "required",
+      async resource() {
+        const status = await bureau.status()
+        return Response.json(status, { status: status.ready ? 200 : 503, headers: { "Cache-Control": "no-store" } })
+      },
+    }), "bureau: status route")
+    web.effect(() => web.webServer.register({
+      kind: "exact", path: `/api/${directoryPath}`, auth: "required", handler: directoryHandler(bureau.directory),
+    }), "bureau: directory route")
+  })
+}
