@@ -5,7 +5,7 @@ import { roomEventsPath, roomsPath, type Room, type RoomDetails, type RoomListIt
 import { RoomMessages, type RoomThreadMemory } from "./room-activity.js"
 import type { Translate } from "./coordinator.js"
 import { openRoomOwner, type RoomOwnerOpenError } from "./coordinator-request.js"
-import { directoryRequest } from "./directory.js"
+import { directoryRequest } from "./directory-request.js"
 import { InlineStatus, PageLoadFailure, PageLoading } from "./page-status.js"
 import { RoomInspector, StepIcon } from "./room-inspector.js"
 import { roomWorkbenchStyles } from "./room-styles.js"

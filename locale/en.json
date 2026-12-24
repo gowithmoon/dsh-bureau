@@ -17,6 +17,8 @@
     "pageReadFailed": "Could not load Bureau.",
     "retry": "Retry",
     "newConversation": "New conversation",
+    "conversationCreateOpen": "Create and open",
+    "conversationRoomsFailed": "Could not load {room} for these conversations.",
     "chooseWorkspace": "Choose a workspace",
     "choosePlaceholder": "Select a workspace",
     "noWorkspaces": "Add a workspace in DSH first.",
