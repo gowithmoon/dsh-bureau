@@ -445,7 +445,7 @@ it.each(["create", "publish binding"] as const)("keeps the receipt and claimed w
     .toEqual(["not yet read", "Lin：无法打开成员的任务会话。"])
 })
 
-it.each(["corrupt log", "invalid surface replay", "unrelated replay failure", "transient read", "host error", "setup error"] as const)("replaces a task only when native loss is confirmed: %s", async failure => {
+it.each(["corrupt log", "invalid surface replay", "reversed surface range", "unrelated replay failure", "transient read", "host error", "setup error"] as const)("replaces a task only when native loss is confirmed: %s", async failure => {
   const { rooms, room, employeeId, owner, agents, create, resolve, readNative, listeners } = await fixture()
   const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
   await ping("already read")
@@ -466,9 +466,10 @@ it.each(["corrupt log", "invalid surface replay", "unrelated replay failure", "t
   if (failure === "unrelated replay failure")
     readNative.mockRejectedValueOnce(new Error('invalid seed event at index 2: session event "plugin:example" requires a message projection; load its owning plugin or supply its projection definition'))
   if (failure === "transient read") readNative.mockRejectedValueOnce(new Error("temporary read failure"))
-  if (failure === "corrupt log" || failure === "invalid surface replay") {
+  if (failure === "corrupt log" || failure === "invalid surface replay" || failure === "reversed surface range") {
     readNative.mockRejectedValueOnce(failure === "corrupt log" ? { code: "SESSION_QUERY_CORRUPT_SESSION" }
-      : new Error("invalid seed event at index 2: surface replace: start seq 1 not found in surface"))
+      : failure === "invalid surface replay" ? new Error("invalid seed event at index 2: surface replace: start seq 1 not found in surface")
+      : new Error("invalid seed event at index 3: surface replace: start seq 2 (index 1) is after end seq 1 (index 0)"))
     expect(await ping("still unread")).toMatchObject({ notified: [employeeId] })
     expect(create).toHaveBeenCalledTimes(2)
     expect((await rooms.readRoom(create.mock.calls[1]![0].sessionId, room.id, {})).messages.map(message => message.content)).toEqual(["still unread"])

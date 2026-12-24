@@ -24,8 +24,10 @@ function isConfirmedNativeLoss(error: unknown) {
   // rc.4 readSession propagates these deterministic surface range violations
   // from the store's replay validator without an error code. Other errors under
   // the same replay wrapper (e.g. missing projections) are not proof of loss.
-  return code === undefined && error instanceof Error &&
-    /^invalid seed event at index \d+: surface replace: (?:start|end) seq \d+ not found in surface$/.test(error.message)
+  return code === undefined && error instanceof Error && (
+    /^invalid seed event at index \d+: surface replace: (?:start|end) seq \d+ not found in surface$/.test(error.message) ||
+    /^invalid seed event at index \d+: surface replace: start seq \d+ \(index \d+\) is after end seq \d+ \(index \d+\)$/.test(error.message)
+  )
 }
 interface TaskContext {
   inject(deps: string[], apply: (ctx: TaskContext) => void): unknown
