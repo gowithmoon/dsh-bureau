@@ -5,12 +5,14 @@ import { RoomMessages, RoomProgress, roomActivityStyles } from "./room-activity.
 import { coordinatorRequest, type Translate } from "./coordinator.js"
 
 const h = React.createElement
-async function request<T>(signal: AbortSignal, id?: string, title?: string): Promise<T> {
+type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
+async function request<T>(signal: AbortSignal, options: { id?: string; includeArchived?: boolean; action?: RoomAction } = {}): Promise<T> {
   const url = new URL(roomsPath, document.baseURI)
-  if (id !== undefined && title === undefined) url.searchParams.set("id", id)
+  if (options.id !== undefined) url.searchParams.set("id", options.id)
+  if (options.includeArchived) url.searchParams.set("includeArchived", "true")
   const response = await fetch(url, { signal, credentials: "same-origin", cache: "no-store",
-    ...(title !== undefined && { method: "POST", headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" },
-      body: JSON.stringify({ action: "rename", roomId: id, title }) }),
+    ...(options.action && { method: "POST", headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" },
+      body: JSON.stringify(options.action) }),
   })
   if (!response.ok) throw new Error("Room request failed")
   return response.json()
@@ -37,6 +39,10 @@ export function RoomPanel(props: Props) {
   const { labels, t, language } = props
   const [rooms, setRooms] = React.useState<Room[]>()
   const [selected, select] = React.useState<string>()
+  const [includeArchived, showArchived] = React.useState(false)
+  const [loadedFilter, setLoadedFilter] = React.useState<boolean>()
+  const [announcement, announce] = React.useState("")
+  const filter = React.useRef<HTMLInputElement>(null)
   const [failed, setFailed] = React.useState(false)
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
   const [activity, changed] = React.useReducer((x: number) => x + 1, 0)
@@ -52,27 +58,43 @@ export function RoomPanel(props: Props) {
   React.useEffect(() => {
     const controller = new AbortController()
     setFailed(false)
-    void request<Room[]>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
-      .then(value => { if (!controller.signal.aborted) setRooms(value) })
+    void request<Room[]>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { includeArchived })
+      .then(value => { if (!controller.signal.aborted) { setRooms(value); setLoadedFilter(includeArchived) } })
       .catch(() => { if (!controller.signal.aborted) setFailed(true) })
     return () => controller.abort()
-  }, [revision, activity])
+  }, [revision, activity, includeArchived])
+  const visible = rooms?.filter(room => includeArchived || !room.archived)
+  const loading = !failed && (!visible || (!visible.length && loadedFilter !== includeArchived))
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
-  const id = rooms?.some(room => room.id === selected) ? selected : rooms?.[0]?.id
+  const id = visible?.some(room => room.id === selected) ? selected : visible?.[0]?.id
+  function updateRoom(updated: Room, action: RoomAction["action"]) {
+    setRooms(current => current?.map(item => item.id === updated.id ? { ...item, ...updated } : item))
+    if (action !== "rename") announce(t(action === "archive" ? "roomArchivedFeedback" : "roomRestoredFeedback", { title: updated.title }))
+    if (action === "archive" && !includeArchived) filter.current?.focus()
+    refresh()
+  }
   return h(React.Fragment, null, h("h2", null, labels.room),
+    h("label", null, h("input", { ref: filter, type: "checkbox", checked: includeArchived,
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) => showArchived(event.target.checked) }), " ", t("roomsShowArchived", { room: labels.room })),
+    h("div", { role: "status" }, announcement),
     failed && h("p", { role: "alert" }, t("failed"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
-    !failed && !rooms && h("p", { role: "status" }, t("roomsLoading")),
-    rooms?.length === 0 && h("p", null, t("roomsEmpty", { room: labels.room, coordinator: labels.coordinator })),
-    !!rooms?.length && h("div", { className: "bureau-rooms" },
-      h("ul", { className: "bureau-room-list", "aria-label": labels.room }, rooms.map(room => h("li", { key: room.id },
+    loading && h("p", { role: "status" }, t("roomsLoading")),
+    !failed && !loading && visible?.length === 0 && h("p", null, t(includeArchived ? "roomsEmpty" : "roomsActiveEmpty", { room: labels.room, coordinator: labels.coordinator })),
+    !!visible?.length && h("div", { className: "bureau-rooms" },
+      h("ul", { className: "bureau-room-list", "aria-label": labels.room }, visible.map(room => h("li", { key: room.id },
         h("button", { type: "button", "aria-pressed": room.id === id, onClick: () => select(room.id) }, room.title,
+          room.archived && ` · ${t("roomArchived")}`,
           h("time", { dateTime: new Date(room.lastMessageAt ?? room.createdAt).toISOString() }, date.format(room.lastMessageAt ?? room.createdAt)))))),
-      id && h(RoomInfo, { ...props, key: id, id, refresh, activity })))
+      id && h(RoomInfo, { ...props, key: id, id, updateRoom, activity })))
 }
 
-function RoomInfo({ id, snapshot, labels, t, open, refresh, activity, language }: Props & { id: string; refresh(): void; activity: number }) {
+function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, language }: Props & { id: string; updateRoom(room: Room, action: RoomAction["action"]): void; activity: number }) {
   const [detail, setDetail] = React.useState<RoomDetails>()
   const [editing, edit] = React.useState(false)
+  const [confirmingArchive, confirmArchive] = React.useState(false)
+  const archiveAction = React.useRef<HTMLButtonElement>(null)
+  const archiveCancel = React.useRef<HTMLButtonElement>(null)
+  const focusArchiveControl = React.useRef(false)
   const [title, setTitle] = React.useState("")
   const [failure, setFailure] = React.useState<"load" | "open" | "save">()
   const [busy, setBusy] = React.useState(false)
@@ -82,11 +104,17 @@ function RoomInfo({ id, snapshot, labels, t, open, refresh, activity, language }
   React.useEffect(() => {
     const controller = new AbortController()
     setFailure(current => current === "load" ? undefined : current)
-    void request<RoomDetails>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), id)
+    void request<RoomDetails>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { id })
       .then(value => { if (!controller.signal.aborted) setDetail(value) })
       .catch(() => { if (!controller.signal.aborted) setFailure("load") })
     return () => controller.abort()
   }, [id, revision, activity])
+  React.useLayoutEffect(() => {
+    if (!focusArchiveControl.current || busy) return
+    focusArchiveControl.current = false
+    const control = confirmingArchive && !detail?.room.archived ? archiveCancel : archiveAction
+    control.current?.focus()
+  }, [confirmingArchive, busy, detail?.room.archived])
   async function run(kind: "open" | "save", task: (signal: AbortSignal) => Promise<void>) {
     if (pending.current) return
     const controller = new AbortController()
@@ -100,20 +128,32 @@ function RoomInfo({ id, snapshot, labels, t, open, refresh, activity, language }
   if (!detail) return error || h("p", { role: "status" }, t("roomsLoading"))
   const { room, participants } = detail
   const owner = snapshot.conversations.find(item => item.sessionId === room.ownerSessionId)
+  const mutate = (action: RoomAction) => void run("save", async signal => {
+    const updated = await request<Room>(signal, { action })
+    if (signal.aborted) return
+    if (action.action !== "rename") focusArchiveControl.current = true
+    setDetail(current => current && { ...current, room: updated })
+    edit(false); confirmArchive(false); reload(); updateRoom(updated, action.action)
+  })
   return h("article", { className: "bureau-room-info" }, h("h3", null, room.title), error,
+    room.archived && h("strong", null, t("roomArchived")),
+    room.archived
+      ? h("button", { ref: archiveAction, type: "button", disabled: busy, onClick: () => mutate({ action: "restore", roomId: id }) }, t("roomRestore"))
+      : confirmingArchive
+        ? h("fieldset", null, h("legend", null, t("roomArchive")), h("p", null, t("roomArchiveExplanation", { room: labels.room })),
+          h("button", { type: "button", disabled: busy, onClick: () => mutate({ action: "archive", roomId: id }) }, t("roomArchiveConfirm")),
+          h("button", { ref: archiveCancel, type: "button", disabled: busy, onClick: () => { focusArchiveControl.current = true; confirmArchive(false) } }, t("roomCancel")))
+        : h("button", { ref: archiveAction, type: "button", disabled: busy || editing, onClick: () => { focusArchiveControl.current = true; confirmArchive(true) } }, t("roomArchive")),
     h(RoomProgress, { label: labels.progress, t, progress: detail.progress }),
-    editing ? h("form", { onSubmit: (event: React.FormEvent) => {
+    editing && !room.archived ? h("form", { onSubmit: (event: React.FormEvent) => {
       event.preventDefault()
       if (!title.trim()) return
-      void run("save", async signal => {
-        const updated = await request<Room>(signal, id, title)
-        if (!signal.aborted) { setDetail({ ...detail, room: updated }); edit(false); refresh() }
-      })
+      mutate({ action: "rename", roomId: id, title })
     } }, h("label", null, t("roomTitle"), h("input", { value: title, disabled: busy,
       onChange: (event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value) })),
     h("button", { type: "submit", disabled: busy || !title.trim() }, t("save")),
     h("button", { type: "button", disabled: busy, onClick: () => edit(false) }, t("roomCancel")))
-      : h("button", { type: "button", disabled: busy || room.archived, onClick: () => { setTitle(room.title); edit(true) } }, t("roomRename")),
+      : h("button", { type: "button", disabled: busy || room.archived || confirmingArchive, onClick: () => { setTitle(room.title); edit(true) } }, t("roomRename")),
     h("dl", null, h("dt", null, t("roomWorkspace")), h("dd", null, room.workspacePath),
       h("dt", null, t("roomOwner", { coordinator: labels.coordinator })), h("dd", null,
         h("button", { type: "button", disabled: busy, title: room.ownerSessionId, onClick: () => void run("open", async signal => {
