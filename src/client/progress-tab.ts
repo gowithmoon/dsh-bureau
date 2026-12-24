@@ -33,7 +33,11 @@ export function ProgressTab({ sessionId, signal, t, labels, reportLabels, openRo
         const response = await fetch(url, { credentials: "same-origin", cache: "no-store",
           signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]) })
         if (response.status === 401 || response.status === 403) {
-          if (!lifetime.signal.aborted) setError("progressAccessFailed")
+          if (!lifetime.signal.aborted) {
+            setProgress(undefined)
+            setOpenFailed(false)
+            setError("progressAccessFailed")
+          }
           return
         }
         if (!response.ok) throw new Error("Progress unavailable")
@@ -62,26 +66,38 @@ export function ProgressTab({ sessionId, signal, t, labels, reportLabels, openRo
 
   return h("section", { className: "bureau-progress-tab", "aria-label": t("progressTab", labels) },
     h("style", null, progressStyles, `
-      .bureau-progress-tab {height:100%;overflow:auto;padding:12px;color:var(--dsw-alias-label-primary)}
-      .bureau-progress-tab details {overflow-wrap:anywhere}
-      .bureau-progress-tab details + details {border-top:1px solid var(--dsw-alias-border-l2);margin-top:12px;padding-top:12px}
-      .bureau-progress-tab summary {cursor:pointer}
-      .bureau-progress-tab button {font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:4px 8px;overflow-wrap:anywhere}
+      /* rc.4 uses a 12px sidebar inset and exports no general spacing tokens. */
+      .bureau-progress-tab {--bureau-progress-inset:12px;--bureau-progress-gap:8px;height:100%;box-sizing:border-box;overflow:auto;padding:var(--bureau-progress-inset);color:var(--dsw-alias-label-primary)}
+      .bureau-progress-tab article {overflow-wrap:anywhere}
+      .bureau-progress-tab article + article {border-top:1px solid var(--dsw-alias-border-l2);margin-block-start:var(--bureau-progress-inset);padding-block-start:var(--bureau-progress-inset)}
+      .bureau-progress-tab .bureau-progress-heading {display:flex;align-items:baseline;gap:var(--bureau-progress-gap)}
+      .bureau-progress-heading h3 {margin:0;min-width:0}
+      .bureau-progress-tab button {font:inherit;color:inherit;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);padding:4px var(--bureau-progress-gap);overflow-wrap:anywhere;cursor:pointer}
+      .bureau-progress-tab .bureau-progress-title {min-width:0;background:none;border:0;padding:0;color:var(--dsw-alias-brand-primary);text-align:start;text-decoration:underline}
+      .bureau-progress-tab button:focus-visible {outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
     `),
     error && h("p", { role: "alert" }, t(error, labels), " ", h("button", { type: "button", onClick: retry }, t("retry"))),
-    openFailed && h("p", { role: "alert" }, t("progressOpenFailed")),
+    openFailed && h("p", { role: "alert" }, t("progressOpenFailed", labels)),
     !error && !progress && h("p", { role: "status" }, t("progressLoading", labels)),
     progress?.kind === "direct" && h("p", null, t("progressDirect", labels)),
-    progress?.kind === "unrelated" && h("p", null, t("progressUnrelated")),
+    progress?.kind === "unrelated" && h("p", null, t("progressUnrelated", labels)),
     (progress?.kind === "coordinator" || progress?.kind === "task") && (progress.rooms.length
-      ? progress.rooms.map(room => {
-        const contents = h(React.Fragment, null,
-          h(RoomProgress, { label: labels.progress, t, progress: room.progress }),
-          h("button", { type: "button", onClick: () => {
-            try { setOpenFailed(false); openRoom(room.id) } catch { setOpenFailed(true) }
-          } }, t("progressOpenRoom", { title: room.title })))
-        return progress.kind === "coordinator"
-          ? h("details", { key: room.id, open: true }, h("summary", null, room.title), contents)
-          : h("article", { key: room.id }, h("h3", null, room.title), contents)
-      }) : h("p", null, t("progressNoRooms", labels))))
+      ? progress.rooms.map(room => h(ProgressRoom, { key: room.id, room, labels, t, open: () => {
+        try { setOpenFailed(false); openRoom(room.id) } catch { setOpenFailed(true) }
+      } })) : h("p", null, t("progressNoRooms", labels))))
+}
+
+function ProgressRoom({ room, labels, t, open }: {
+  room: SessionProgress["rooms"][number]; labels: Labels; t: Translate; open(): void
+}) {
+  const [expanded, setExpanded] = React.useState(true)
+  const contentId = React.useId()
+  return h("article", null,
+    h("div", { className: "bureau-progress-heading" },
+      h("h3", null, h("button", { type: "button", className: "bureau-progress-title", onClick: open,
+        "aria-label": t("progressOpenRoom", { room: labels.room, title: room.title }) }, room.title)),
+      h("button", { type: "button", "aria-expanded": expanded, "aria-controls": contentId,
+        "aria-label": t("progressToggleRoom", { progress: labels.progress, title: room.title }),
+        onClick: () => setExpanded(value => !value) }, h("span", { "aria-hidden": true }, expanded ? "▾" : "▸"))),
+    h("div", { id: contentId, hidden: !expanded }, h(RoomProgress, { label: labels.progress, t, progress: room.progress, inline: true })))
 }

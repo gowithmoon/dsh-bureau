@@ -18,6 +18,15 @@ function hasWakeReceipt(events: readonly NativeEvent[], id: string) {
   return events.some(event => event.type === "agent/inbox/spliced" &&
     (event.data as { inserted: { id: string }[] }).inserted.some(item => item.id === id))
 }
+function isConfirmedNativeLoss(error: unknown) {
+  const code = (error as { code?: string } | null)?.code
+  if (code === "SESSION_QUERY_CORRUPT_SESSION" || code === "SESSION_QUERY_SESSION_NOT_FOUND") return true
+  // rc.4 readSession propagates these deterministic surface range violations
+  // from the store's replay validator without an error code. Other errors under
+  // the same replay wrapper (e.g. missing projections) are not proof of loss.
+  return code === undefined && error instanceof Error &&
+    /^invalid seed event at index \d+: surface replace: (?:start|end) seq \d+ not found in surface$/.test(error.message)
+}
 interface TaskContext {
   inject(deps: string[], apply: (ctx: TaskContext) => void): unknown
   effect(acquire: () => () => void, label: string): unknown
@@ -108,9 +117,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             // into the same response. Confirm native loss without trying to attach again.
             try { await ctx.sessionQuery.readSession(bound.sessionId) }
             catch (error) {
-              const nativeCode = (error as { code?: string } | null)?.code
-              if (nativeCode !== "SESSION_QUERY_CORRUPT_SESSION" && nativeCode !== "SESSION_QUERY_SESSION_NOT_FOUND") throw error
-              // A structured cold-read failure confirmed the session is unusable.
+              if (!isConfirmedNativeLoss(error)) throw error
               return createTask(bound.sessionId)
             }
           }
@@ -150,6 +157,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           agent = await openTask(rooms, room.id, employeeId, room.workspacePath)
           sessionId = agent.id
         } else {
+          // The owner is already known even if native resolution fails. Associate
+          // the pending wake so this owner's next turn boundary can recover it.
+          wakes.bind(roomId, target, sessionId)
           if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) return "wake_failed"
           const resolved = await ctx.sessionController.resolveAgent(sessionId)
           if (!("agent" in resolved) || resolved.agent.id !== sessionId) return restoreFailure

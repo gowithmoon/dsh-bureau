@@ -73,6 +73,7 @@ async function fixture() {
     "agent/created"?: (event: { agent: Agent }) => void | Promise<undefined>
     "agent/disposed"?: (event: { agent: Agent }) => void | Promise<undefined>
     "agent/status"?: (event: { agent: Agent; status: Agent["status"] }) => void
+    "session/event"?: Parameters<Extract<Host["on"], (event: "session/event", callback: never) => unknown>>[1]
   } = {}
   const member = createMemberAttachment({ effect: acquire => cleanup.push(acquire()), get: () => undefined }, storage)
   const create = vi.fn<Host["sessionController"]["create"]>(async ({ workspaceId, sessionId }) => {
@@ -132,6 +133,7 @@ async function fixture() {
       agent.status = "idle"
       listeners["agent/status"]?.({ agent, status: "idle" })
     },
+    turnEnd(agent: Agent) { listeners["session/event"]?.(agent.session, { type: "turn/end", data: {} }) },
   }
 }
 
@@ -253,37 +255,42 @@ it("returns a warning for a missing owner or failed followup without losing eith
   expect((await rooms.readMessages(room.id, {})).messages.map(item => item.content)).toEqual(["One", "Two"])
 })
 
-it("publishes a failed owner wake after sending and clears it only after confirmed delivery", async () => {
-  const { bureau, room, owner, create, resolve, flush, restart, onChange } = await fixture()
-  let rooms = await bureau.rooms()
+it.each(["idle", "turn/end"] as const)("recovers an original failed owner wake on %s and clears its warning only after confirmation", async event => {
+  const { bureau, room, owner, direct, create, resolve, flush, idle, turnEnd, onChange } = await fixture()
+  const rooms = await bureau.rooms()
   const send = (content: string) => rooms.queueUserMessage(room.id, { content })
-  await send("Previously read")
-  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(1))
-  expect((await rooms.readRoom(owner.agent.id, room.id, {})).nextAfterSeq).toBe(1)
-
   let fail!: (result: { error: Error }) => void
   resolve.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
-  expect(await send("Still unread")).toEqual({ seq: 2, messageId: expect.any(String) })
+  expect(await send("Still unread")).toEqual({ seq: 1, messageId: expect.any(String) })
   expect((await rooms.details(room.id)).wakeWarnings).toBeUndefined()
   onChange.mockClear()
   fail({ error: new Error("owner missing") })
   const warning = [{ target: "coordinator", code: "wake_failed" }]
   await vi.waitFor(async () => expect((await rooms.details(room.id)).wakeWarnings).toEqual(warning))
   expect(onChange).toHaveBeenCalledWith(room.id)
-  expect((await rooms.readMessages(room.id, { afterSeq: 1 })).messages).toMatchObject([{ seq: 2, content: "Still unread" }])
+  expect((await rooms.readMessages(room.id, {})).messages).toMatchObject([{ seq: 1, content: "Still unread" }])
   expect(create).not.toHaveBeenCalled()
 
   let confirm!: (durable: boolean) => void
   flush.mockReturnValueOnce(new Promise(resolve => { confirm = resolve }))
   onChange.mockClear()
-  rooms = restart()
-  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(2))
+  resolve.mockClear()
+  idle(direct.agent)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(resolve).not.toHaveBeenCalled()
+  if (event === "idle") idle(owner.agent)
+  else turnEnd(owner.agent)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(1))
   expect((await rooms.details(room.id)).wakeWarnings).toEqual(warning)
   expect(onChange).not.toHaveBeenCalled()
   confirm(true)
   await vi.waitFor(async () => expect((await rooms.details(room.id)).wakeWarnings).toBeUndefined())
   expect(onChange).toHaveBeenCalledWith(room.id)
-  expect((await rooms.readRoom(owner.agent.id, room.id, {})).messages).toMatchObject([{ seq: 2, content: "Still unread" }])
+  idle(owner.agent)
+  turnEnd(owner.agent)
+  expect((await rooms.readRoom(owner.agent.id, room.id, {})).messages).toMatchObject([{ seq: 1, content: "Still unread" }])
+  await new Promise(resolve => setImmediate(resolve))
+  expect(owner.agent.followup).toHaveBeenCalledTimes(1)
   expect(create).not.toHaveBeenCalled()
 })
 
@@ -438,7 +445,7 @@ it.each(["create", "publish binding"] as const)("keeps the receipt and claimed w
     .toEqual(["not yet read", "Lin：无法打开成员的任务会话。"])
 })
 
-it.each(["corrupt log", "host error", "setup error"] as const)("replaces a task only when native loss is confirmed: %s", async failure => {
+it.each(["corrupt log", "invalid surface replay", "unrelated replay failure", "transient read", "host error", "setup error"] as const)("replaces a task only when native loss is confirmed: %s", async failure => {
   const { rooms, room, employeeId, owner, agents, create, resolve, readNative, listeners } = await fixture()
   const ping = (content: string) => rooms.postUserMessage(room.id, { content, mentions: [employeeId] })
   await ping("already read")
@@ -456,8 +463,12 @@ it.each(["corrupt log", "host error", "setup error"] as const)("replaces a task 
   } else {
     resolve.mockResolvedValueOnce({ error: { code: "gateway/internal" } })
   }
-  if (failure === "corrupt log") {
-    readNative.mockRejectedValueOnce({ code: "SESSION_QUERY_CORRUPT_SESSION" })
+  if (failure === "unrelated replay failure")
+    readNative.mockRejectedValueOnce(new Error('invalid seed event at index 2: session event "plugin:example" requires a message projection; load its owning plugin or supply its projection definition'))
+  if (failure === "transient read") readNative.mockRejectedValueOnce(new Error("temporary read failure"))
+  if (failure === "corrupt log" || failure === "invalid surface replay") {
+    readNative.mockRejectedValueOnce(failure === "corrupt log" ? { code: "SESSION_QUERY_CORRUPT_SESSION" }
+      : new Error("invalid seed event at index 2: surface replace: start seq 1 not found in surface"))
     expect(await ping("still unread")).toMatchObject({ notified: [employeeId] })
     expect(create).toHaveBeenCalledTimes(2)
     expect((await rooms.readRoom(create.mock.calls[1]![0].sessionId, room.id, {})).messages.map(message => message.content)).toEqual(["still unread"])

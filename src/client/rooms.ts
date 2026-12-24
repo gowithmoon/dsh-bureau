@@ -86,7 +86,7 @@ export function RoomPanel(props: Props) {
     h("div", { role: "status" }, announcement),
     failed && h("p", { role: "alert" }, t("failed"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
     loading && h("p", { role: "status" }, t("roomsLoading")),
-    !failed && missing && h("p", { role: "status" }, t("progressRoomUnavailable")),
+    !failed && missing && h("p", { role: "status" }, t("progressRoomUnavailable", labels)),
     !failed && !loading && visible?.length === 0 && h("p", null, t(includeArchived ? "roomsEmpty" : "roomsActiveEmpty", { room: labels.room, coordinator: labels.coordinator })),
     !!visible?.length && h("div", { className: "bureau-rooms" },
       h("ul", { className: "bureau-room-list", "aria-label": labels.room }, visible.map(room => h("li", { key: room.id },

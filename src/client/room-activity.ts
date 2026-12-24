@@ -22,12 +22,13 @@ export const roomActivityStyles = `
   .bureau-mentions {display:flex;flex-wrap:wrap;gap:.4rem;list-style:none;padding:0;margin-block:.4rem}
 `
 
-export function RoomProgress({ label, t, progress }: { label: string; t: Translate; progress: ProgressCard | null }) {
-  return h("details", { className: "bureau-progress", open: true }, h("summary", null, label),
-    progress?.steps.length ? h("ol", null, progress.steps.map((step, index) => h("li", { key: index },
+export function RoomProgress({ label, t, progress, inline = false }: { label: string; t: Translate; progress: ProgressCard | null; inline?: boolean }) {
+  const content = progress?.steps.length ? h("ol", null, progress.steps.map((step, index) => h("li", { key: index },
       h("strong", null, step.title), " ", h("span", { className: `bureau-step bureau-step-${step.status}` }, t(`progress_${step.status}`)),
-       step.detail && h("p", { className: "bureau-progress-detail" }, step.detail))))
-      : h("p", null, t("progressEmpty", { progress: label })))
+      step.detail && h("p", { className: "bureau-progress-detail" }, step.detail))))
+    : h("p", null, t("progressEmpty", { progress: label }))
+  return inline ? h("div", { className: "bureau-progress" }, content)
+    : h("details", { className: "bureau-progress", open: true }, h("summary", null, label), content)
 }
 
 async function page(roomId: string, signal: AbortSignal, boundary?: { beforeSeq: number } | { afterSeq: number }): Promise<MessagePage> {
