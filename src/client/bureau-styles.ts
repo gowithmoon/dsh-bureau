@@ -1,3 +1,7 @@
+import { conversationStyles } from "./conversation-styles.js"
+import { directoryStyles } from "./directory-styles.js"
+import { roomWorkbenchStyles } from "./room-styles.js"
+
 // Generate the same feedback primitives for each mounting surface without styling the other one.
 export const bureauFeedbackStyles = (scope: ".bureau-workbench" | ".bureau-progress-tab") => `
 ${scope} .bureau-button {
@@ -36,6 +40,7 @@ ${scope} .bureau-page-alert {
 
 // Mounted once by the Bureau page; migrated views can share these scoped primitives.
 export const bureauStyles = `
+${roomWorkbenchStyles}
 .bureau-workbench {
   container: bureau-page / inline-size;
   display: flex;
@@ -173,4 +178,6 @@ ${bureauFeedbackStyles(".bureau-workbench")}
   .bureau-workbench .bureau-settings-reset { grid-column: 3; grid-row: 2; }
   .bureau-settings-field-error { grid-column: 1 / -1; }
 }
+${directoryStyles}
+${conversationStyles}
 `

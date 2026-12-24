@@ -16,7 +16,7 @@ export const conversationStyles = `
 .bureau-conversation-avatar { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-state-business-tertiary); }
 .bureau-conversation-identity, .bureau-conversation-workspace span { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .bureau-conversation-path, .bureau-conversation-workspace small { font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); }
-.bureau-conversation-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dsw-font-mono); }
+.bureau-conversation-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ds-font-family-code); }
 .bureau-conversation-row time { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-conversation-row > svg { color: var(--dsw-alias-label-secondary); }
 .bureau-conversation-rooms {
