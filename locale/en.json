@@ -30,6 +30,7 @@
     "labelHelp": "Label changes apply to the next turn, including in existing conversations.",
     "save": "Save",
     "reset": "Restore defaults",
+    "resetLabel": "Restore {label} default",
     "saved": "Labels saved.",
     "labelCoordinator": "Coordinator",
     "labelEmployee": "Employee",
