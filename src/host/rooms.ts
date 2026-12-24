@@ -416,9 +416,9 @@ export function createRooms(deps: Dependencies) {
       const automatic = input.afterSeq === undefined
       const afterSeq = automatic ? cursors.get(key)?.lastReadSeq ?? 0 : integer(input.afterSeq, 0, 0, Number.MAX_SAFE_INTEGER)
       const page = deps.messages.page(room.id, "after", afterSeq, integer(input.limit, 50, 1, 100))
-      const nextAfterSeq = page.messages.at(-1)?.seq ?? afterSeq
+      const { nextAfterSeq } = page
       if (automatic && nextAfterSeq > afterSeq) await cursors.put(key, { roomId: room.id, sessionId: cursorSessionId, lastReadSeq: nextAfterSeq })
-      return { ...details(room), ...withAuthors(page), nextAfterSeq }
+      return { ...details(room), ...withAuthors(page) }
     }),
     requireCoordinator,
     workspaces: deps.workspaces,

@@ -125,7 +125,7 @@ export function RoomMessages({ detail, labels, t, language, activity }: { detail
           const result = await page(room.id, signal, { afterSeq })
           refreshed.push(...result.messages)
           if (!result.hasMore || !result.messages.length) break
-          afterSeq = result.messages.at(-1)!.seq
+          afterSeq = result.nextAfterSeq
         }
         if (!controller.signal.aborted) {
           const loaded = current.current!

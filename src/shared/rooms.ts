@@ -38,4 +38,4 @@ export interface RoomMessage {
   kind: "text" | "report" | "system" | "error"
   content: string; mentions: string[]
 }
-export interface MessagePage { messages: RoomMessage[]; hasMore: boolean }
+export interface MessagePage { messages: RoomMessage[]; nextAfterSeq: number; hasMore: boolean }

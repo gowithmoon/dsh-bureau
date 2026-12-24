@@ -333,6 +333,74 @@ it("returns a successful HTTP send before delivery finishes and exposes a later 
   } finally { finish("session_unavailable") }
 })
 
+async function webMessagePages(bureau: ReturnType<typeof createBureau>, roomId: string) {
+  const server = createServer((req, res) => void roomsHandler(bureau)(req, res, { principal: { kind: "owner" } }))
+  server.listen(0, "127.0.0.1")
+  cleanup.push(() => { server.closeAllConnections(); server.close() })
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  return async (query: string) => {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/bureau/rooms?id=${roomId}&view=messages${query}`)
+    expect(response.status).toBe(200)
+    return response.json()
+  }
+}
+
+it("continues a Web message page at the returned boundary without skips or repeats", async () => {
+  const bureau = fixture().open()
+  const rooms = await bureau.rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  const page = await webMessagePages(bureau, room.id)
+  for (const content of ["One", "Two", "Three", "Four"]) await rooms.postUserMessage(room.id, { content })
+
+  const first = await page("&afterSeq=0&limit=2")
+  expect(first).toMatchObject({ messages: [{ seq: 1 }, { seq: 2 }], nextAfterSeq: 2, hasMore: true })
+  const last = await page(`&afterSeq=${first.nextAfterSeq}&limit=2`)
+  expect(last).toMatchObject({ messages: [{ seq: 3 }, { seq: 4 }], nextAfterSeq: 4, hasMore: false })
+  expect(await page(`&afterSeq=${last.nextAfterSeq}&limit=2`)).toEqual({ messages: [], nextAfterSeq: 4, hasMore: false })
+  await rooms.postUserMessage(room.id, { content: "Five" })
+  expect(await page(`&afterSeq=${last.nextAfterSeq}&limit=2`)).toMatchObject({
+    messages: [{ seq: 5 }], nextAfterSeq: 5, hasMore: false,
+  })
+})
+
+it("opens with the newest Web messages and loads strictly older history in ascending order", async () => {
+  const bureau = fixture().open()
+  const rooms = await bureau.rooms()
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered" })
+  const page = await webMessagePages(bureau, room.id)
+  expect(await page("")).toEqual({ messages: [], nextAfterSeq: 0, hasMore: false })
+  for (const content of ["One", "Two", "Three", "Four", "Five"]) await rooms.postUserMessage(room.id, { content })
+
+  const newest = await page("&limit=2")
+  expect(newest).toMatchObject({ messages: [{ seq: 4 }, { seq: 5 }], nextAfterSeq: 5, hasMore: true })
+  const older = await page(`&beforeSeq=${newest.messages[0].seq}&limit=2`)
+  expect(older).toMatchObject({ messages: [{ seq: 2 }, { seq: 3 }], nextAfterSeq: 3, hasMore: true })
+  const oldest = await page(`&beforeSeq=${older.messages[0].seq}&limit=2`)
+  expect(oldest).toMatchObject({ messages: [{ seq: 1 }], nextAfterSeq: 1, hasMore: false })
+  expect(await page(`&beforeSeq=${oldest.messages[0].seq}&limit=2`)).toEqual({ messages: [], nextAfterSeq: 0, hasMore: false })
+})
+
+it("does not move the coordinator or task session read cursor when the Web view pages messages", async () => {
+  const bureau = fixture().open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const room = await rooms.create("coordinator-a", { title: "Release", workspacePath: "/registered", participantIds: [member!.id] })
+  await rooms.bindRoomSession(room.id, member!.id, "task-a")
+  for (const content of ["One", "Two", "Three", "Four"]) await rooms.postUserMessage(room.id, { content })
+  await rooms.readRoom("coordinator-a", room.id, { limit: 1 })
+  await rooms.readRoom("task-a", room.id, { limit: 2 })
+
+  const page = await webMessagePages(bureau, room.id)
+  await page("&limit=1")
+  await page("&beforeSeq=4&limit=1")
+  await page("&afterSeq=2")
+
+  expect((await rooms.readRoom("coordinator-a", room.id, {})).messages.map(({ seq }) => seq)).toEqual([2, 3, 4])
+  expect((await rooms.readRoom("task-a", room.id, {})).messages.map(({ seq }) => seq)).toEqual([3, 4])
+})
+
 it("wakes only the eligible targets after saving, without passing the message body to delivery", async () => {
   const wake = vi.fn<NonNullable<Parameters<typeof createRooms>[0]["wake"]>>().mockResolvedValue(undefined)
   const bureau = fixture(undefined, wake).open()
