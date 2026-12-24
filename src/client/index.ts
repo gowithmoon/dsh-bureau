@@ -2,7 +2,8 @@ import * as React from "react"
 import en from "../../locale/en.json" with { type: "json" }
 import zh from "../../locale/zh.json" with { type: "json" }
 import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
-import { DepartmentPanel, EmployeePanel } from "./directory.js"
+import { EmployeePanel } from "./directory.js"
+import { DepartmentPanel } from "./departments.js"
 import type { Translate } from "./coordinator.js"
 import { ConversationPanel } from "./conversations.js"
 import { conversationStyles } from "./conversation-styles.js"
@@ -150,11 +151,11 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
         setEdits: setLabelEdits, setLabels: updateLabels, t })
         : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, initialRoomId: destination.roomId,
           consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, open: openNativeSession })
-         : section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
-           setPath: setWorkspacePath, open: openNativeSession, openRoom })
-         : h("div", { className: section === "employee" ? undefined : "bureau" },
-           section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
-             : h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })))))
+        : section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
+          setPath: setWorkspacePath, open: openNativeSession, openRoom })
+        : h("div", null, section === "employee"
+          ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
+          : h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })))))
 }
 
 export const inject = ["slots", "locale", "uiWorkspace", "sessions", "layout", "sidebarRightTabs"]
