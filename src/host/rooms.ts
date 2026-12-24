@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
+import { maxMessageChars, progressStatuses, type ProgressCard, type MessagePage, type Room, type RoomDetails, type RoomMessage, type SessionProgress } from "../shared/rooms.js"
 import type { Workspace } from "../shared/coordinator.js"
 import type { BureauStorage } from "./bureau-storage.js"
 import type { createDirectory } from "./directory.js"
@@ -13,6 +13,7 @@ const messages = {
   unknown_caller: "This operation requires a Bureau coordinator conversation.",
   invalid_workspace: "Choose a workspace registered in DSH.",
   invalid_input: "Check the room operation parameters.",
+  message_too_long: `Room messages cannot exceed ${maxMessageChars} characters.`,
   unknown_room: "This room does not exist.",
   unknown_employee: "An employee does not exist.",
   disabled_employee: "A disabled employee cannot join a room.",
@@ -199,13 +200,17 @@ export function createRooms(deps: Dependencies) {
       author: { senderKind: "employee", senderEmployeeId: employee.id, senderName: employee.name } as const }
   }
   function withAuthors(page: MessagePage): MessagePage {
-    return { ...page, messages: page.messages.map(item => item.senderEmployeeId
-      ? { ...item, senderDeleted: !employees.get(item.senderEmployeeId) } : item) }
+    return { ...page, messages: page.messages.map(item => {
+      if (!item.senderEmployeeId) return item
+      const employee = employees.get(item.senderEmployeeId)
+      return employee ? { ...item, senderTitle: employee.title, senderDeleted: false } : { ...item, senderDeleted: true }
+    }) }
   }
   function post(room: Room, input: MessageInput, author: Pick<RoomMessage, "senderKind" | "senderEmployeeId" | "senderName">) {
     assertEditable(room)
     const { content, kind = "text" } = input
-    if (typeof content !== "string" || !content.trim() || content.length > 32_000 ||
+    if (typeof content === "string" && content.length > maxMessageChars) throw new RoomError("message_too_long")
+    if (typeof content !== "string" || !content.trim() ||
       (kind !== "text" && !(kind === "report" && author.senderKind === "employee"))) throw new RoomError("invalid_input")
     const mentions = ids(input.mentions, true)
     if (mentions.some(id => id !== "coordinator" && !room.participantIds.includes(id))) throw new RoomError("invalid_input")
