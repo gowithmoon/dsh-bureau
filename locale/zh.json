@@ -17,6 +17,8 @@
     "pageReadFailed": "无法加载 Bureau。",
     "retry": "重试",
     "newConversation": "新建对话",
+    "conversationCreateOpen": "创建并打开",
+    "conversationRoomsFailed": "无法加载这些对话下的{room}。",
     "chooseWorkspace": "选择工作区",
     "choosePlaceholder": "请选择工作区",
     "noWorkspaces": "请先在 DSH 中添加工作区。",

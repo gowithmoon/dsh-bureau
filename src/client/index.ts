@@ -3,7 +3,9 @@ import en from "../../locale/en.json" with { type: "json" }
 import zh from "../../locale/zh.json" with { type: "json" }
 import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
 import { DepartmentPanel, EmployeePanel } from "./directory.js"
-import { ConversationPanel, type Translate } from "./coordinator.js"
+import type { Translate } from "./coordinator.js"
+import { ConversationPanel } from "./conversations.js"
+import { conversationStyles } from "./conversation-styles.js"
 import { coordinatorRequest } from "./coordinator-request.js"
 import { bureauStyles } from "./bureau-styles.js"
 import { directoryStyles } from "./directory-styles.js"
@@ -27,8 +29,6 @@ const legacyStyles = `
 .bureau label input,.bureau label select {display:block;margin:4px 0 10px;max-width:100%}
 .bureau-labels {display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:8px;max-width:42rem;margin-bottom:8px}
 .bureau form button + button {margin-inline-start:8px}
-.bureau-conversations {list-style:none;padding:0;max-width:52rem}
-.bureau-conversations li {padding:12px 0;border-bottom:1px solid var(--dsw-alias-border-l2)}
 .bureau-detail {margin-top:6px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 ${roomStyles}
 `
@@ -79,8 +79,8 @@ function baseLanguage(locale: LocaleSnapshot): "zh" | "en" {
 
 interface RoomDestination { revision: number; roomId?: string }
 
-function Page({ ctx, t, target, reportLabels }: {
-  ctx: ClientContext; t: Translate; target: RoomDestination; reportLabels(value: Partial<Labels>): void
+function Page({ ctx, t, target, reportLabels, openRoom }: {
+  ctx: ClientContext; t: Translate; target: RoomDestination; reportLabels(value: Partial<Labels>): void; openRoom(id: string): void
 }) {
   const [section, select] = React.useState<BureauSection>(target.roomId ? "room" : "conversation")
   const [destination, setDestination] = React.useState(target)
@@ -141,7 +141,7 @@ function Page({ ctx, t, target, reportLabels }: {
     select(next)
     refresh()
   }
-  return h("section", { className: "bureau-workbench" }, h("style", null, `${legacyStyles}\n${bureauStyles}\n${directoryStyles}`),
+  return h("section", { className: "bureau-workbench" }, h("style", null, `${legacyStyles}\n${bureauStyles}\n${directoryStyles}\n${conversationStyles}`),
     h(BureauHeader, { t, labels, section, onSelect: changeSection, icon: h(Icon, { size: 24 }) }),
     h("div", { className: "bureau-workbench-body" },
       readError && h(PageLoadFailure, { message: t(readError), retryLabel: t("retry"), retry: refresh, busy: reading }),
@@ -150,10 +150,10 @@ function Page({ ctx, t, target, reportLabels }: {
         setEdits: setLabelEdits, setLabels: updateLabels, t })
         : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, initialRoomId: destination.roomId,
           consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, open: openNativeSession })
-        : h("div", { className: section === "employee" ? undefined : "bureau" },
-          section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
-            setPath: setWorkspacePath, open: openNativeSession })
-            : section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
+         : section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
+           setPath: setWorkspacePath, open: openNativeSession, openRoom })
+         : h("div", { className: section === "employee" ? undefined : "bureau" },
+           section === "employee" ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
              : h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })))))
 }
 
@@ -199,7 +199,7 @@ export function apply(ctx: ClientContext): void {
       // The destination is a one-shot navigation, not a preference for the next mount.
       if (destination === target && target.roomId) destination = { revision: target.revision }
     }, [target])
-    return h(Page, { ctx, t, target, reportLabels })
+    return h(Page, { ctx, t, target, reportLabels, openRoom })
   }
   const tabTitle = () => t("progressTab", { progress: names.progress ?? defaultLabels[baseLanguage(ctx.locale.getSnapshot())].progress })
   function ProgressTitle() {
