@@ -13,7 +13,6 @@ const refusalMessages = new Map([
   ["not_participant", "messageNotParticipant"],
   ["unknown_caller", "messageUnknownCaller"],
   ["disabled_employee", "messageDisabledEmployee"],
-  ["operation_failed", "messageOperationFailed"],
 ] as const)
 export type SendError = NonNullable<ReturnType<typeof refusalMessages.get>> | "messageRejected" | "messageSendFailed"
 type SendResult = { draft: Draft; error?: SendError }
@@ -51,7 +50,8 @@ export async function sendRoomDraft(url: URL, roomId: string, draft: Draft, sign
       if (typeof body?.messageId === "string" && body.messageId && Number.isSafeInteger(body.seq) && body.seq > 0)
         return { draft: { text: "", mentions: [] } }
     } else if (typeof body?.code === "string" && body.code) {
-      return { draft, error: refusalMessages.get(body.code) ?? "messageRejected" }
+      // The host can fail after appending, so this is not a definitive refusal.
+      if (body.code !== "operation_failed") return { draft, error: refusalMessages.get(body.code) ?? "messageRejected" }
     }
   } catch { /* Network failures and invalid error responses both leave the draft intact. */ }
   return { draft, error: "messageSendFailed" }

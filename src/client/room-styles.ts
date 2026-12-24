@@ -66,7 +66,7 @@ export const roomWorkbenchStyles = `
 .bureau-rooms .bureau-room-rename .bureau-input { flex: 1 1 120px; width: auto; min-width: 0; }
 .bureau-room-timeline { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 14px 24px 20px; overflow-wrap: anywhere; }
 .bureau-rooms .bureau-room-timeline:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: -2px; }
-.bureau-room-older { display: block; margin: 0 auto 8px; }
+.bureau-room-older { display: flex; justify-content: center; margin-block-end: 8px; }
 .bureau-room-message-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .bureau-room-day, .bureau-room-system-message, .bureau-room-messages-empty {
   text-align: center; color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12);

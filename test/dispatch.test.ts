@@ -550,7 +550,8 @@ it("does not grant a removed task session access or replay its pending wake afte
   expect(owner.agent.followup).not.toHaveBeenCalled()
   owner.agent.status = "idle"
   old.status = "idle"
-  const reopened = restart()
+  restart()
+  const reopened = await bureau.rooms()
   await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(1))
   await expect(bureau.employeeTaskSessions(employeeId)).resolves.toMatchObject([{ roomId: room.id, sessionId: oldId, former: true }])
   await expect(reopened.readRoom(oldId, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })

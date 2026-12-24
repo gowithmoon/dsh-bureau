@@ -3,7 +3,7 @@ import type en from "./directory.en.json"
 import { directPath, type DirectWorkspace } from "../shared/direct.js"
 import { directoryNameLimit } from "../shared/directory.js"
 import type { DirectoryCommand, DirectorySnapshot, EmployeeInput, EmployeeView, Language } from "../shared/directory.js"
-import { ConfirmDialog, DirectoryIcon, Drawer, EmployeeAvatar, MoreMenu, MultiSelectTags, Switch } from "./directory-controls.js"
+import { ConfirmDialog, DeleteConfirmation, DirectoryIcon, Drawer, EmployeeAvatar, MoreMenu, MultiSelectTags, Switch } from "./directory-controls.js"
 import { DirectoryRequestError, directoryRequest } from "./directory-request.js"
 import { employeeGroups, employeeMembershipOptions, selectEmployeeTemplate, type EmployeeDraft } from "./employee-view.js"
 import { EmployeeTaskSessions } from "./employee-task-sessions.js"
@@ -193,14 +193,10 @@ function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close
 function DeleteEmployee({ employee, t, close, deleted = close, returnFocus, busy, writeError, mutate }: EditorProps & {
   employee: EmployeeView; returnFocus(): HTMLElement | null; deleted?(): void
 }) {
-  return h(ConfirmDialog, { title: t("remove"), onClose: close, closeLabel: t("close"), busy, returnFocus },
-    h("div", { className: "bureau-overlay-body" }, h("p", null, t("deleteEmployee", { name: employee.name })), employeeError(t, writeError)),
-    h("div", { className: "bureau-overlay-footer" }, busy && h("span", { role: "status" }, t("saving")),
-      button(t("cancel"), { onClick: close, disabled: busy, "data-bureau-initial-focus": true }),
-      button(t("remove"), { variant: "danger", disabled: busy, onClick: () => {
-        void mutate({ action: "employee.delete", id: employee.id, confirmed: true },
-          t("employeeDeleted", { name: employee.name })).then(success => { if (success) deleted() })
-      } })))
+  return h(DeleteConfirmation, { removeLabel: t("remove"), closeLabel: t("close"), cancelLabel: t("cancel"), savingLabel: t("saving"),
+    message: t("deleteEmployee", { name: employee.name }), error: employeeError(t, writeError), busy, close, returnFocus,
+    confirm: () => void mutate({ action: "employee.delete", id: employee.id, confirmed: true },
+      t("employeeDeleted", { name: employee.name })).then(success => { if (success) deleted() }) })
 }
 
 type DirectTarget = { rowId: string; employee: EmployeeView; trigger: HTMLElement }

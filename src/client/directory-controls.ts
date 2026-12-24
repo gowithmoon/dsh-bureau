@@ -53,6 +53,17 @@ function Overlay({ kind, title, onClose, closeLabel, busy, returnFocus, children
 export function Drawer(props: OverlayProps) { return h(Overlay, { ...props, kind: "drawer" }) }
 export function ConfirmDialog(props: OverlayProps) { return h(Overlay, { ...props, kind: "dialog" }) }
 
+export function DeleteConfirmation({ removeLabel, cancelLabel, closeLabel, savingLabel, message, error, busy, close, returnFocus, confirm }: {
+  removeLabel: string; cancelLabel: string; closeLabel: string; savingLabel: string; message: string
+  error?: React.ReactNode; busy: boolean; close(): void; returnFocus(): HTMLElement | null; confirm(): void
+}) {
+  return h(ConfirmDialog, { title: removeLabel, onClose: close, closeLabel, busy, returnFocus },
+    h("div", { className: "bureau-overlay-body" }, h("p", null, message), error),
+    h("div", { className: "bureau-overlay-footer" }, busy && h("span", { role: "status" }, savingLabel),
+      button(cancelLabel, { onClick: close, disabled: busy, "data-bureau-initial-focus": true }),
+      button(removeLabel, { variant: "danger", disabled: busy, onClick: confirm })))
+}
+
 const glyphs = {
   add: "M8 3v10M3 8h10",
   direct: "M13.5 2.5h-11v8h2v3l3-3h6z",
@@ -64,7 +75,10 @@ const glyphs = {
   restore: "M3 3v4h4M3 7a5 5 0 1 1 1 4.5",
 }
 
-export function DirectoryIcon({ name }: { name: keyof typeof glyphs }) {
+export function DirectoryIcon({ name }: { name: keyof typeof glyphs | "department" }) {
+  if (name === "department") return h("svg", { width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", "aria-hidden": true,
+    stroke: "currentColor", strokeWidth: 1.5 }, [4, 13].flatMap(y => [4, 13].map(x =>
+    h("rect", { key: `${x},${y}`, x, y, width: 7, height: 7, rx: 1.5 }))))
   return h("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true },
     h("path", { d: glyphs[name], stroke: "currentColor", strokeWidth: 1.4, strokeLinecap: "round", strokeLinejoin: "round" }))
 }

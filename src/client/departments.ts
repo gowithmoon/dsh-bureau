@@ -1,7 +1,7 @@
 import * as React from "react"
 import { directoryNameLimit } from "../shared/directory.js"
 import type { DepartmentInput, DepartmentView, DirectorySnapshot, EmployeeView } from "../shared/directory.js"
-import { ConfirmDialog, DirectoryIcon, Drawer, EmployeeAvatar, MoreMenu, MultiSelectTags } from "./directory-controls.js"
+import { DeleteConfirmation, DirectoryIcon, Drawer, EmployeeAvatar, MoreMenu, MultiSelectTags } from "./directory-controls.js"
 import { useDirectory, type DirectoryState } from "./directory.js"
 import { translator, type DirectoryTranslate, type PanelProps } from "./directory-locale.js"
 import { defaultFields, departmentColorName, departmentColors, departmentDraft, departmentSave, initialDefaultRecipients,
@@ -166,14 +166,10 @@ function ApplyDefaults({ t, department, departments, employees, close, returnFoc
 function DeleteDepartment({ department, t, close, deleted = close, returnFocus, busy, writeError, mutate }: OverlayProps & {
   department: DepartmentView; deleted?(): void
 }) {
-  return h(ConfirmDialog, { title: t("remove"), onClose: close, closeLabel: t("close"), returnFocus, busy },
-    h("div", { className: "bureau-overlay-body" }, h("p", null, t("deleteDepartment", { name: department.name })), error(t, writeError)),
-    h("div", { className: "bureau-overlay-footer" }, warning(t, busy),
-      button(t("cancel"), { onClick: close, disabled: busy, "data-bureau-initial-focus": true }),
-       button(t("remove"), { variant: "danger", disabled: busy, onClick: () => {
-        void mutate({ action: "department.delete", id: department.id, confirmed: true }, t("departmentDeleted", { name: department.name }))
-           .then(success => { if (success) deleted() })
-      } })))
+  return h(DeleteConfirmation, { removeLabel: t("remove"), closeLabel: t("close"), cancelLabel: t("cancel"), savingLabel: t("saving"),
+    message: t("deleteDepartment", { name: department.name }), error: error(t, writeError), busy, close, returnFocus,
+    confirm: () => void mutate({ action: "department.delete", id: department.id, confirmed: true },
+      t("departmentDeleted", { name: department.name })).then(success => { if (success) deleted() }) })
 }
 
 type Editor = ({ kind: "new" } | { kind: "edit" | "apply" | "delete"; department: DepartmentView }) & { trigger: HTMLElement }
@@ -276,7 +272,8 @@ export function DepartmentPanel(props: PanelProps = {}) {
                 { label: t("apply"), icon: "person", disabled: busy, onSelect: trigger => open({ kind: "apply", department, trigger }) },
                 { label: t("remove"), icon: "remove", disabled: busy, danger: true, onSelect: trigger => open({ kind: "delete", department, trigger }) },
               ] }))))
-       }))) : h(EmptyState, { className: "bureau-directory-empty", message: t("noDepartments"), action: restoreAction })),
+        }))) : h(EmptyState, { className: "bureau-directory-empty", message: t("noDepartments"),
+          icon: h(DirectoryIcon, { name: "department" }), action: restoreAction })),
     snapshot && (editor?.kind === "new" || editor?.kind === "edit") && h(DepartmentEditor,
       { ...overlay, snapshot, clearFeedback, department: editor.kind === "edit" ? editor.department : undefined }),
     snapshot && editor?.kind === "apply" && h(ApplyDefaults, { ...overlay, department: editor.department,

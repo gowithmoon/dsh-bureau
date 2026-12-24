@@ -1,10 +1,22 @@
 import type { EmployeeView } from "../shared/directory.js"
 import { planRoomWakes } from "../shared/room-rules.js"
 import type { Room, RoomMessage } from "../shared/rooms.js"
+import type { RoomMessageAuthorObservation } from "./room-message-request.js"
 
 const mentionWord = "\\p{L}\\p{M}\\p{N}_"
 const beforeMention = new RegExp(`[${mentionWord}@]$`, "u")
 const afterMention = new RegExp(`^[${mentionWord}]`, "u")
+
+export function roomMessageAuthor(message: Pick<RoomMessage, "senderEmployeeId" | "senderTitle" | "senderDeleted">,
+  host: RoomMessageAuthorObservation | undefined,
+  directory: { requestedAt: number; employee?: Pick<EmployeeView, "title"> } | undefined): { title?: string; deleted: boolean } {
+  if (!message.senderEmployeeId) return { deleted: false }
+  // Only a directory read started after the host response can supersede that author projection.
+  if (directory && host && directory.requestedAt > host.receivedAt)
+    return directory.employee ? { title: directory.employee.title, deleted: false } : { deleted: true }
+  if (host?.deleted ?? message.senderDeleted) return { deleted: true }
+  return { title: host?.title ?? message.senderTitle ?? directory?.employee?.title, deleted: false }
+}
 
 export function roomMentionQuery(text: string, caret: number) {
   const prefix = text.slice(0, caret)

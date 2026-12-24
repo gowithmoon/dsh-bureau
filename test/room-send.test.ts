@@ -40,7 +40,6 @@ it.each([
   [422, "not_participant", "messageNotParticipant"],
   [422, "unknown_caller", "messageUnknownCaller"],
   [422, "disabled_employee", "messageDisabledEmployee"],
-  [503, "operation_failed", "messageOperationFailed"],
   [422, "unrecognized_code", "messageRejected"],
 ])("shows the reason for HTTP %i %s and keeps the draft and mention", async (status, code, error) => {
   const draft = { text: "@Lin release", mentions: [{ id: "employee-1", start: 0, end: 4 }] }
@@ -48,6 +47,15 @@ it.each([
 
   expect(await sendRoomDraft(new URL("https://bureau.test/api/bureau/rooms"), "room-1", draft,
     new AbortController().signal, post)).toEqual({ draft, error })
+})
+
+it("preserves the draft and reports an unconfirmed save when a POST can fail after appending", async () => {
+  const draft = { text: "@Lin release", mentions: [{ id: "employee-1", start: 0, end: 4 }] }
+  const post = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: "operation_failed" }, { status: 503 }))
+
+  expect(await sendRoomDraft(new URL("https://bureau.test/api/bureau/rooms"), "room-1", draft,
+    new AbortController().signal, post)).toEqual({ draft, error: "messageSendFailed" })
+  expect(post).toHaveBeenCalledTimes(1)
 })
 
 it.each([

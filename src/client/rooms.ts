@@ -1,8 +1,8 @@
 import * as React from "react"
 import type { Labels, CoordinatorSnapshot } from "../shared/coordinator.js"
 import type { DirectorySnapshot, Language } from "../shared/directory.js"
-import { roomsPath, type Room, type RoomDetails, type RoomListItem } from "../shared/rooms.js"
-import { RoomMessages, type RoomThreadMemory } from "./room-activity.js"
+import type { Room, RoomDetails, RoomListItem } from "../shared/rooms.js"
+import { RoomMessages, type RoomDirectory, type RoomThreadMemory } from "./room-activity.js"
 import type { Translate } from "./coordinator.js"
 import { openRoomOwner, type RoomOwnerOpenError } from "./coordinator-request.js"
 import { directoryRequest } from "./directory-request.js"
@@ -12,21 +12,10 @@ import { subscribeRoomUpdates } from "./room-updates.js"
 import { createRoomEscape } from "./room-escape.js"
 import { RoomEscapeContext } from "./room-escape-context.js"
 import { button, EmptyState, SegmentedFilter } from "./workbench-controls.js"
+import { createRoomRefresh, requestRoom, type RoomAction } from "./room-request.js"
 
 const h = React.createElement
-type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
 type RoomUpdate = [room: Room, action: RoomAction["action"]] | [room: Pick<Room, "id" | "archived">, action: "send-rejected"]
-async function request<T>(signal: AbortSignal, options: { id?: string; includeArchived?: boolean; action?: RoomAction } = {}): Promise<T> {
-  const url = new URL(roomsPath, document.baseURI)
-  if (options.id !== undefined) url.searchParams.set("id", options.id)
-  if (options.includeArchived) url.searchParams.set("includeArchived", "true")
-  const response = await fetch(url, { signal, credentials: "same-origin", cache: "no-store",
-    ...(options.action && { method: "POST", headers: { "Content-Type": "application/json", "X-Bureau-Request": "1" },
-      body: JSON.stringify(options.action) }),
-  })
-  if (!response.ok) throw new Error("Room request failed")
-  return response.json()
-}
 
 interface Props {
   labels: Labels; t: Translate; language: string; base: Language; snapshot: CoordinatorSnapshot
@@ -49,17 +38,12 @@ export function RoomPanel(props: Props) {
   const focusThread = React.useRef(false)
   const [failed, setFailed] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
+  const [listRefresh] = React.useState(createRoomRefresh)
   const [revision, refresh] = React.useReducer((x: number) => x + 1, 0)
   const [activity, changed] = React.useReducer((x: number) => x + 1, 0)
   React.useEffect(() => subscribeRoomUpdates(changed), [])
-  React.useEffect(() => {
-    const controller = new AbortController()
-    void request<RoomListItem[]>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { includeArchived: true })
-      .then(value => { if (!controller.signal.aborted) { setRooms(value); setFailed(false) } })
-      .catch(() => { if (!controller.signal.aborted) setFailed(true) })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    return () => controller.abort()
-  }, [revision, activity])
+  React.useEffect(() => listRefresh.read(signal => requestRoom<RoomListItem[]>(signal, { includeArchived: true }),
+    value => { setRooms(value); setFailed(false) }, () => setFailed(true), () => setLoading(false)).dispose, [listRefresh, revision, activity])
   const active = rooms?.filter(room => !room.archived)
   const archived = rooms?.filter(room => room.archived)
   const { initialRoomId, consumeDestination } = props
@@ -97,6 +81,7 @@ export function RoomPanel(props: Props) {
     select(roomId)
   }
   function updateRoom(...[updated, action]: RoomUpdate) {
+    listRefresh.cancel()
     setRooms(current => current?.map(item => item.id === updated.id ? { ...item, ...updated } : item))
     if (action === "archive" || action === "restore") {
       announce({ action, id: updated.id, title: updated.title })
@@ -146,14 +131,15 @@ export function RoomPanel(props: Props) {
 }
 
 function useRoomDirectory(language: Language) {
-  const [snapshot, setSnapshot] = React.useState<DirectorySnapshot>()
+  const [snapshot, setSnapshot] = React.useState<RoomDirectory>()
   React.useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     async function poll() {
+      const requestedAt = performance.now()
       try {
         const value = await directoryRequest(language, AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
-        if (!controller.signal.aborted) setSnapshot(value)
+        if (!controller.signal.aborted) setSnapshot({ snapshot: value, requestedAt })
       } catch {
         // Keep the last successful directory for the wake preview and candidate labels.
       } finally {
@@ -169,7 +155,7 @@ function useRoomDirectory(language: Language) {
 function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, language, goBack, showThread, focusThread, threads, directory, restored }: Props & {
   id: string; updateRoom(...update: RoomUpdate): void; activity: number
   goBack(): void; focusThread: React.RefObject<boolean>; restored?: string
-  directory?: DirectorySnapshot
+  directory?: RoomDirectory
 }) {
   const [memory] = React.useState(() => {
     const stored = threads.get(id)
@@ -200,15 +186,11 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const [operation, setOperation] = React.useState<"open" | RoomAction["action"]>()
   const busy = operation !== undefined
   const [revision, reload] = React.useReducer((x: number) => x + 1, 0)
+  const [detailRefresh] = React.useState(createRoomRefresh)
   const pending = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => pending.current?.abort(), [])
-  React.useEffect(() => {
-    const controller = new AbortController()
-    void request<RoomDetails>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { id })
-      .then(value => { if (!controller.signal.aborted) { setDetail(value); setDetailFailed(false) } })
-      .catch(() => { if (!controller.signal.aborted) setDetailFailed(true) })
-    return () => controller.abort()
-  }, [id, revision, activity])
+  React.useEffect(() => detailRefresh.read(signal => requestRoom<RoomDetails>(signal, { id }),
+    value => { setDetail(value); setDetailFailed(false) }, () => setDetailFailed(true)).dispose, [detailRefresh, id, revision, activity])
   React.useLayoutEffect(() => {
     if (!focusThread.current) return
     focusThread.current = false
@@ -274,8 +256,9 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     return true
   }), [roomEscape, editing, busy, cancelRename])
   const mutate = (action: RoomAction) => void run(action.action, async signal => {
-    const updated = await request<Room>(signal, { action })
+    const updated = await requestRoom<Room>(signal, { action })
     if (signal.aborted) return
+    detailRefresh.cancel()
     setDetail(current => current && { ...current, room: updated })
     if (action.action === "rename") { returnRenameFocus.current = true; setRenamed(true) }
     if (action.action === "restore") {
@@ -286,6 +269,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     edit(false); reload(); updateRoom(updated, action.action)
   })
   function onArchived() {
+    detailRefresh.cancel()
     setArchivedSendRejected(true)
     setDetail(current => current && { ...current, room: { ...current.room, archived: true } })
     edit(false); reload(); updateRoom({ id, archived: true }, "send-rejected")

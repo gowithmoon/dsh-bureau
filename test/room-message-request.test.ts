@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { mergeRoomMessagePage, readRoomMessagePage, readRoomMessageUpdates } from "../src/client/room-message-request.js"
+import { roomMessageAuthor } from "../src/client/room-message-view.js"
 import type { MessagePage, RoomMessage } from "../src/shared/rooms.js"
 
 function message(seq: number, content = `Message ${seq}`): RoomMessage {
@@ -48,4 +49,20 @@ it("keeps both older and newer messages when their requests overlap", async () =
   expect(mergeRoomMessagePage(mergeRoomMessagePage(loaded, older, "prepend"), await updates, "append")).toEqual({
     messages: [message(1), message(2), message(3), message(4), message(5)], older: false,
   })
+})
+
+it("keeps a new author live despite a stale directory and updates cached authors from a later directory", () => {
+  const newMessage: RoomMessage = { ...message(1), senderKind: "employee", senderEmployeeId: "lin",
+    senderName: "Lin", senderTitle: "Lead", senderDeleted: false }
+  const history = mergeRoomMessagePage(undefined, { messages: [newMessage], nextAfterSeq: 1, hasMore: false }, "append", 20)
+  const author = () => history.authors?.get("lin")
+
+  // A directory request already in flight while the first message arrived does not prove deletion.
+  expect(roomMessageAuthor(history.messages[0]!, author(), { requestedAt: 10 })).toEqual({ title: "Lead", deleted: false })
+  expect(roomMessageAuthor(history.messages[0]!, author(), { requestedAt: 12, employee: { title: "Old title" } }))
+    .toEqual({ title: "Lead", deleted: false })
+  expect(roomMessageAuthor(history.messages[0]!, author(), { requestedAt: 30, employee: { title: "Principal" } }))
+    .toEqual({ title: "Principal", deleted: false })
+  expect(roomMessageAuthor(history.messages[0]!, author(), { requestedAt: 40 })).toEqual({ deleted: true })
+  expect(history.messages).toEqual([newMessage])
 })

@@ -1,6 +1,9 @@
 import { roomsPath, type MessagePage, type RoomMessage } from "../shared/rooms.js"
 
-export interface RoomMessageHistory { messages: RoomMessage[]; older: boolean }
+export interface RoomMessageAuthorObservation { receivedAt: number; title?: string; deleted?: boolean }
+export interface RoomMessageHistory {
+  messages: RoomMessage[]; older: boolean; authors?: ReadonlyMap<string, RoomMessageAuthorObservation>
+}
 
 export async function readRoomMessagePage(roomId: string, signal: AbortSignal, boundary?: { beforeSeq: number } | { afterSeq: number }): Promise<MessagePage> {
   const url = new URL(roomsPath, document.baseURI)
@@ -27,8 +30,16 @@ export async function readRoomMessageUpdates(roomId: string, signal: AbortSignal
   }
 }
 
-export function mergeRoomMessagePage(history: RoomMessageHistory | undefined, page: MessagePage, direction: "append" | "prepend"): RoomMessageHistory {
-  if (!history) return { messages: page.messages, older: page.hasMore }
+export function mergeRoomMessagePage(history: RoomMessageHistory | undefined, page: MessagePage,
+  direction: "append" | "prepend", receivedAt = performance.now()): RoomMessageHistory {
+  let authors: Map<string, RoomMessageAuthorObservation> | undefined
+  for (const message of page.messages) {
+    if (!message.senderEmployeeId || message.senderDeleted === undefined) continue
+    authors ??= new Map(history?.authors)
+    authors.set(message.senderEmployeeId, { receivedAt, title: message.senderTitle, deleted: message.senderDeleted })
+  }
+  const context = authors || history?.authors ? { authors: authors ?? history?.authors } : undefined
+  if (!history) return { messages: page.messages, older: page.hasMore, ...context }
   const prepend = direction === "prepend"
   const upper = prepend ? history.messages[0]?.seq ?? Infinity : Infinity
   let lower = prepend ? 0 : history.messages.at(-1)?.seq ?? 0
@@ -38,6 +49,6 @@ export function mergeRoomMessagePage(history: RoomMessageHistory | undefined, pa
     return true
   })
   const older = prepend ? page.hasMore : history.older
-  if (!incoming.length && older === history.older) return history
-  return { messages: prepend ? [...incoming, ...history.messages] : [...history.messages, ...incoming], older }
+  if (!incoming.length && older === history.older) return authors ? { ...history, authors } : history
+  return { messages: prepend ? [...incoming, ...history.messages] : [...history.messages, ...incoming], older, ...context }
 }
