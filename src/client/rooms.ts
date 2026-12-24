@@ -15,6 +15,7 @@ import { button, EmptyState, SegmentedFilter } from "./workbench-controls.js"
 
 const h = React.createElement
 type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
+type RoomUpdate = [room: Room, action: RoomAction["action"]] | [room: Pick<Room, "id" | "archived">, action: "send-rejected"]
 async function request<T>(signal: AbortSignal, options: { id?: string; includeArchived?: boolean; action?: RoomAction } = {}): Promise<T> {
   const url = new URL(roomsPath, document.baseURI)
   if (options.id !== undefined) url.searchParams.set("id", options.id)
@@ -41,7 +42,7 @@ export function RoomPanel(props: Props) {
   const { labels, t, language, roomId: selected, selectRoom: select, includeArchived, showArchived, showThread, showMobileThread } = props
   const directory = useRoomDirectory(props.base)
   const [rooms, setRooms] = React.useState<RoomListItem[]>()
-  const [announcement, announce] = React.useState<{ action: "archive" | "restore"; title: string }>()
+  const [announcement, announce] = React.useState<{ action: "archive" | "restore"; id: string; title: string }>()
   const activeFilter = React.useRef<HTMLButtonElement>(null)
   const archiveFilter = React.useRef<HTMLButtonElement>(null)
   const list = React.useRef<HTMLUListElement>(null)
@@ -63,20 +64,21 @@ export function RoomPanel(props: Props) {
   const archived = rooms?.filter(room => room.archived)
   const { initialRoomId, consumeDestination } = props
   const requestedRoom = initialRoomId ? rooms?.find(room => room.id === initialRoomId) : undefined
-  const archivedSegment = requestedRoom?.archived ?? includeArchived
+  // Keep the current thread when an update moves it between segments.
+  const currentRoom = requestedRoom ?? rooms?.find(room => room.id === selected)
+  const archivedSegment = currentRoom?.archived ?? includeArchived
   const visible = archivedSegment ? archived : active
   const missing = !!rooms && !!initialRoomId && !requestedRoom
-  const selectedRoom = requestedRoom ?? visible?.find(room => room.id === selected) ?? visible?.[0]
+  const selectedRoom = currentRoom ?? visible?.[0]
   const id = selectedRoom?.id
   React.useEffect(() => {
     if (id && selected !== id) select(id)
-    if (requestedRoom) {
-      showArchived(requestedRoom.archived)
-      consumeDestination()
-    }
-  }, [id, selected, select, requestedRoom, showArchived, consumeDestination])
+    if (archivedSegment !== includeArchived) showArchived(archivedSegment)
+    if (requestedRoom) consumeDestination()
+  }, [id, selected, select, requestedRoom, archivedSegment, includeArchived, showArchived, consumeDestination])
   function selectSegment(value: boolean) {
     if (initialRoomId) consumeDestination()
+    if (value !== archivedSegment) select(undefined)
     showArchived(value)
     showMobileThread(false)
   }
@@ -94,12 +96,19 @@ export function RoomPanel(props: Props) {
     showMobileThread(true)
     select(roomId)
   }
-  function updateRoom(updated: Room, action: RoomAction["action"]) {
+  function updateRoom(...[updated, action]: RoomUpdate) {
     setRooms(current => current?.map(item => item.id === updated.id ? { ...item, ...updated } : item))
-    if (action !== "rename") {
-      announce({ action, title: updated.title })
+    if (action === "archive" || action === "restore") {
+      announce({ action, id: updated.id, title: updated.title })
+    }
+    if (action === "archive") {
+      select(undefined)
       selectSegment(archivedSegment)
       requestAnimationFrame(() => (archivedSegment ? archiveFilter : activeFilter).current?.focus())
+    } else if (action === "restore") {
+      showArchived(false)
+      select(updated.id)
+      showMobileThread(true)
     }
     refresh()
   }
@@ -114,7 +123,7 @@ export function RoomPanel(props: Props) {
           { id: "active", label: t("roomsActive"), count: active?.length.toLocaleString(language), ref: activeFilter },
           { id: "archived", label: t("roomArchived"), count: archived?.length.toLocaleString(language), ref: archiveFilter },
         ] }),
-      h(InlineStatus, { message: announcement && t(announcement.action === "archive" ? "roomArchivedFeedback" : "roomRestoredFeedback", announcement) }),
+      h(InlineStatus, { message: announcement?.action === "archive" ? t("roomArchivedFeedback", announcement) : undefined }),
       missing && h("p", { className: "bureau-room-list-note", role: "status" }, t("progressRoomUnavailable", labels)),
       failed && h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: refresh }),
       loading && h(PageLoading, { message: t("roomsLoading", labels) }),
@@ -132,7 +141,8 @@ export function RoomPanel(props: Props) {
         h("span", { className: "bureau-room-row-step" }, step && h(StepIcon, { status: step.status, label: t(`progress_${step.status}`) }),
           h("span", { title: step?.title }, step?.title ?? t("progressEmpty", labels)))))
       }))),
-    id && h(RoomInfo, { ...props, key: id, id, directory, updateRoom, activity, goBack, focusThread }))
+    id && h(RoomInfo, { ...props, key: id, id, directory, updateRoom, activity, goBack, focusThread,
+      restored: announcement?.action === "restore" && announcement.id === id ? t("roomRestoredFeedback", announcement) : undefined }))
 }
 
 function useRoomDirectory(language: Language) {
@@ -156,9 +166,9 @@ function useRoomDirectory(language: Language) {
   return snapshot
 }
 
-function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, language, goBack, showThread, focusThread, threads, directory }: Props & {
-  id: string; updateRoom(room: Room, action: RoomAction["action"]): void; activity: number
-  goBack(): void; focusThread: React.RefObject<boolean>
+function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, language, goBack, showThread, focusThread, threads, directory, restored }: Props & {
+  id: string; updateRoom(...update: RoomUpdate): void; activity: number
+  goBack(): void; focusThread: React.RefObject<boolean>; restored?: string
   directory?: DirectorySnapshot
 }) {
   const [memory] = React.useState(() => {
@@ -179,6 +189,10 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const renameButton = React.useRef<HTMLButtonElement>(null)
   const titleInput = React.useRef<HTMLInputElement>(null)
   const returnRenameFocus = React.useRef(false)
+  const heading = React.useRef<HTMLHeadingElement>(null)
+  const restoreButton = React.useRef<HTMLButtonElement>(null)
+  const focusRestoredRoom = React.useRef(false)
+  const [archivedSendRejected, setArchivedSendRejected] = React.useState(false)
   const [title, setTitle] = React.useState("")
   const [renamed, setRenamed] = React.useState(false)
   const [detailFailed, setDetailFailed] = React.useState(false)
@@ -236,6 +250,13 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   }
   const ownerFailure = typeof failure === "object" ? failure : undefined
   const room = detail?.room
+  React.useLayoutEffect(() => {
+    if (room?.archived && archivedSendRejected) restoreButton.current?.focus()
+    else if (room && !room.archived && focusRestoredRoom.current) {
+      focusRestoredRoom.current = false
+      heading.current?.focus()
+    }
+  }, [room?.archived, archivedSendRejected])
   const owner = room && snapshot.conversations.find(item => item.sessionId === room.ownerSessionId)
   const workspace = room && (snapshot.workspaces.find(item => item.path === room.workspacePath)?.name
     ?? (owner?.workspace.path === room.workspacePath ? owner.workspace.name : undefined)
@@ -257,8 +278,18 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     if (signal.aborted) return
     setDetail(current => current && { ...current, room: updated })
     if (action.action === "rename") { returnRenameFocus.current = true; setRenamed(true) }
+    if (action.action === "restore") {
+      focusRestoredRoom.current = true
+      setArchivedSendRejected(false)
+      setInspector(false)
+    }
     edit(false); reload(); updateRoom(updated, action.action)
   })
+  function onArchived() {
+    setArchivedSendRejected(true)
+    setDetail(current => current && { ...current, room: { ...current.room, archived: true } })
+    edit(false); reload(); updateRoom({ id, archived: true }, "send-rejected")
+  }
   const restore = () => mutate({ action: "restore", roomId: id })
   return h(RoomEscapeContext.Provider, { value: roomEscape },
     h("article", { className: "bureau-room-thread", "aria-label": room?.title },
@@ -272,7 +303,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
           onChange: (event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value) }),
         button(t("save"), { type: "submit", disabled: busy || !title.trim() }),
         button(t("roomCancel"), { disabled: busy, onClick: cancelRename }))
-          : h(React.Fragment, null, h("h2", null, room.title), !room.archived && button(
+          : h(React.Fragment, null, h("h2", { ref: heading, tabIndex: -1 }, room.title), !room.archived && button(
             h("svg", { width: 15, height: 15, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.4,
               strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: "m3 10.5 7.9-7.9 2.5 2.5L5.5 13H3Zm6.5-6.5L12 6.5" })),
             { ref: renameButton, ghost: true, className: "bureau-room-rename-trigger", disabled: busy,
@@ -292,13 +323,14 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
       ownerFailure && h(PageLoadFailure, { message: t(ownerFailure.message), retryLabel: t("retry"), retry: ownerFailure.retry, busy }),
        detailFailed && h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: reload }),
        failure === "rename" && h("p", { className: "bureau-room-list-note", role: "alert" }, t("failed")),
-      h(InlineStatus, { message: renamed ? t("roomRenamed") : undefined }),
+       h(InlineStatus, { message: renamed ? t("roomRenamed") : undefined }),
+       h(InlineStatus, { message: restored }),
        !detail && !detailFailed && h(PageLoading, { message: t("roomsLoading", labels) }),
-      room?.archived && h("div", { className: "bureau-room-readonly" },
-        h("span", null, t("roomArchiveReadOnly", labels)),
-        button(t("roomRestore"), { disabled: busy, onClick: restore }),
-        failure === "restore" && h("span", { role: "alert" }, t("failed"))),
-      detail && h(RoomMessages, { detail, labels, t, language, activity, visible: showThread, memory, directory })),
+       room?.archived && h("div", { className: "bureau-room-readonly" },
+         h("span", { role: archivedSendRejected ? "alert" : undefined }, t(archivedSendRejected ? "messageRoomArchived" : "roomArchiveReadOnly", labels)),
+         button(t("roomRestore"), { ref: restoreButton, disabled: busy, onClick: restore }),
+         failure === "restore" && h("span", { role: "alert" }, t("failed"))),
+       detail && h(RoomMessages, { detail, labels, t, language, activity, visible: showThread, memory, directory, onArchived })),
     detail && h(RoomInspector, { id: inspectorId, detail, labels, t, language,
        shown: showInspector, dismiss: closeInspector, busy: busy || editing, archivePending: operation === "archive",
        mutationFailed: failure === "archive" || failure === "restore",
