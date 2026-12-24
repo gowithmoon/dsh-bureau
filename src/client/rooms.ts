@@ -144,7 +144,7 @@ function useRoomDirectory(language: Language) {
         const value = await directoryRequest(language, AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
         if (!controller.signal.aborted) setSnapshot(value)
       } catch {
-        if (!controller.signal.aborted) setSnapshot(undefined)
+        // Keep the last successful directory for the wake preview and candidate labels.
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 2000)
       }
@@ -180,7 +180,8 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const returnRenameFocus = React.useRef(false)
   const [title, setTitle] = React.useState("")
   const [renamed, setRenamed] = React.useState(false)
-  const [failure, setFailure] = React.useState<"load" | RoomAction["action"] | { message: RoomOwnerOpenError; retry: () => void }>()
+  const [detailFailed, setDetailFailed] = React.useState(false)
+  const [failure, setFailure] = React.useState<RoomAction["action"] | { message: RoomOwnerOpenError; retry: () => void }>()
   const [operation, setOperation] = React.useState<"open" | RoomAction["action"]>()
   const busy = operation !== undefined
   const [revision, reload] = React.useReducer((x: number) => x + 1, 0)
@@ -188,10 +189,9 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   React.useEffect(() => () => pending.current?.abort(), [])
   React.useEffect(() => {
     const controller = new AbortController()
-    setFailure(current => current === "load" ? undefined : current)
     void request<RoomDetails>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]), { id })
-      .then(value => { if (!controller.signal.aborted) setDetail(value) })
-      .catch(() => { if (!controller.signal.aborted) setFailure(current => current ?? "load") })
+      .then(value => { if (!controller.signal.aborted) { setDetail(value); setDetailFailed(false) } })
+      .catch(() => { if (!controller.signal.aborted) setDetailFailed(true) })
     return () => controller.abort()
   }, [id, revision, activity])
   React.useLayoutEffect(() => {
@@ -234,8 +234,6 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     finally { pending.current = null; if (!controller.signal.aborted) setOperation(undefined) }
   }
   const ownerFailure = typeof failure === "object" ? failure : undefined
-  const error = failure === "load" ? h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: reload, busy })
-    : failure === "rename" && h("p", { className: "bureau-room-list-note", role: "alert" }, t("failed"))
   const room = detail?.room
   const owner = room && snapshot.conversations.find(item => item.sessionId === room.ownerSessionId)
   const workspace = room && (snapshot.workspaces.find(item => item.path === room.workspacePath)?.name
@@ -290,9 +288,10 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
         ownerTitle ? t("roomOwnerTitle", { coordinator: labels.coordinator, title: ownerTitle }) : t("roomOwner", labels)),
         operation === "open" && h("span", { role: "status" }, t("roomOwnerOpening"))),
       ownerFailure && h(PageLoadFailure, { message: t(ownerFailure.message), retryLabel: t("retry"), retry: ownerFailure.retry, busy }),
-      error,
+       detailFailed && h(PageLoadFailure, { message: t("failed"), retryLabel: t("retry"), retry: reload }),
+       failure === "rename" && h("p", { className: "bureau-room-list-note", role: "alert" }, t("failed")),
       h(InlineStatus, { message: renamed ? t("roomRenamed") : undefined }),
-      !detail && !error && h(PageLoading, { message: t("roomsLoading", labels) }),
+       !detail && !detailFailed && h(PageLoading, { message: t("roomsLoading", labels) }),
       room?.archived && h("div", { className: "bureau-room-readonly" },
         h("span", null, t("roomArchiveReadOnly", labels)),
         h("button", { type: "button", className: "bureau-button", disabled: busy, onClick: restore }, t("roomRestore")),

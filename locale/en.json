@@ -106,6 +106,8 @@
     "progress_failed": "Failed",
     "roomMessages": "Messages",
     "messagesLoading": "Loading messages…",
+    "messagesLoadFailed": "Could not load messages.",
+    "messagesOlderFailed": "Could not load older messages.",
     "messagesEmpty": "No messages yet.",
     "messagesOlder": "Load older messages",
     "messageDay_today": "Today",
