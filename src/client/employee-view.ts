@@ -18,6 +18,14 @@ export function employeeGroups<E extends EmployeeMembership, D extends { id: str
   return [...groups.values(), unassigned].filter(({ rows }) => rows.length)
 }
 
+export function employeeMembershipOptions(departments: readonly Pick<Department, "id" | "name">[],
+  selected: readonly string[], removed: readonly string[]) {
+  const available = new Set(departments.map(({ id }) => id))
+  return [...departments.map(({ id, name }) => ({ value: id, text: name })),
+    ...[...new Set([...selected, ...removed])].filter(id => !available.has(id))
+      .map(value => ({ value, text: value, unavailable: true }))]
+}
+
 export interface EmployeeDraft {
   draft: EmployeeInput
   template?: { id: string; before: EmployeeInput }

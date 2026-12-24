@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { employeeGroups, selectEmployeeTemplate } from "../src/client/employee-view.js"
+import { employeeGroups, employeeMembershipOptions, selectEmployeeTemplate } from "../src/client/employee-view.js"
 
 describe("employee table", () => {
   it("keeps department order, repeats members with distinct row ids, and puts unassigned last", () => {
@@ -26,4 +26,13 @@ describe("employee table", () => {
     expect(second.draft).toEqual({ ...original, name: "Lee S.", title: "Ops", persona: "Operator", skills: ["ops"], mcp: [], departmentIds: ["ops", "sales"] })
     expect(selectEmployeeTemplate(second).draft).toEqual({ ...original, name: "Lee S.", departmentIds: ["ops", "sales"] })
   })
+})
+
+it("keeps an unavailable department visible after it is unchecked", () => {
+  const departments = [{ id: "current", name: "Current" }]
+  expect(employeeMembershipOptions(departments, ["current", "removed"], [])).toEqual(
+    employeeMembershipOptions(departments, ["current"], ["removed"]))
+  expect(employeeMembershipOptions(departments, ["current"], ["removed"])).toEqual([
+    { value: "current", text: "Current" }, { value: "removed", text: "removed", unavailable: true },
+  ])
 })
