@@ -197,6 +197,61 @@ it("discards scheduled and recovered wakes while archived and preserves historic
   expect((await reopened.details(room.id)).participants).toEqual([])
 })
 
+it("returns only progress for rooms associated with the requested session", async () => {
+  const bureau = fixture().open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const input = { workspacePath: "/registered", participantIds: [member!.id] }
+  const release = await rooms.create("coordinator-a", { ...input, title: "Release" })
+  const support = await rooms.create("coordinator-a", { ...input, title: "Support" })
+  const unrelated = await rooms.create("coordinator-b", { ...input, title: "Other" })
+  await rooms.bindRoomSession(release.id, member!.id, "release-task")
+  await rooms.bindRoomSession(support.id, member!.id, "support-task")
+  await rooms.setProgress("coordinator-a", release.id, [{ title: "Prepare", status: "running", detail: "On track" }])
+  const card = await rooms.details(release.id)
+
+  const owner = await bureau.sessionProgress("coordinator-a")
+  expect(owner.kind).toBe("coordinator")
+  expect(owner.rooms).toHaveLength(2)
+  expect(owner.rooms).toEqual(expect.arrayContaining([
+    { id: release.id, title: "Release", progress: card.progress },
+    { id: support.id, title: "Support", progress: null },
+  ]))
+  expect(owner.rooms.map(room => room.id)).not.toContain(unrelated.id)
+  await expect(bureau.sessionProgress("release-task")).resolves.toEqual({ kind: "task",
+    rooms: [{ id: release.id, title: "Release", progress: card.progress }] })
+  await expect(bureau.sessionProgress("direct-a")).resolves.toEqual({ kind: "direct", rooms: [] })
+  await expect(bureau.sessionProgress("unknown")).resolves.toEqual({ kind: "unrelated", rooms: [] })
+})
+
+it("orders recent room activity, filters archived rooms, and reads replaced cards", async () => {
+  const { open } = fixture()
+  const bureau = open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [member] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
+  const input = { workspacePath: "/registered", participantIds: [member!.id] }
+  const now = vi.spyOn(Date, "now")
+  try {
+    now.mockReturnValue(1000)
+    const first = await rooms.create("coordinator-a", { ...input, title: "First" })
+    now.mockReturnValue(2000)
+    const second = await rooms.create("coordinator-a", { ...input, title: "Second" })
+    await rooms.bindRoomSession(second.id, member!.id, "archived-task")
+    expect((await bureau.sessionProgress("coordinator-a")).rooms.map(room => room.id)).toEqual([second.id, first.id])
+    now.mockReturnValue(3000)
+    await rooms.setProgress("coordinator-a", first.id, [{ title: "Old", status: "pending" }])
+    expect((await bureau.sessionProgress("coordinator-a")).rooms.map(room => room.id)).toEqual([first.id, second.id])
+    now.mockReturnValue(4000)
+    const steps = [{ title: "Shipped", status: "done" }]
+    await rooms.setProgress("coordinator-a", first.id, steps)
+    await rooms.archive(second.id)
+    await expect(bureau.sessionProgress("coordinator-a")).resolves.toEqual({ kind: "coordinator", rooms: [
+      { id: first.id, title: "First", progress: { roomId: first.id, updatedAt: 4000, steps } },
+    ] })
+    await expect(bureau.sessionProgress("archived-task")).resolves.toEqual({ kind: "task", rooms: [] })
+  } finally { now.mockRestore() }
+})
+
 it("rejects a send when its durable intent cannot be stored and admits a clean retry", async () => {
   const wake = vi.fn().mockResolvedValue(undefined)
   const { open, sql } = fixture(undefined, wake)

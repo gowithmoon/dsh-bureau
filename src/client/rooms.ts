@@ -20,6 +20,7 @@ async function request<T>(signal: AbortSignal, options: { id?: string; includeAr
 
 interface Props {
   labels: Labels; t: Translate; language: string; snapshot: CoordinatorSnapshot
+  initialRoomId?: string
   open(id: string, signal: AbortSignal): Promise<void>
 }
 
@@ -38,7 +39,7 @@ export const roomStyles = `
 export function RoomPanel(props: Props) {
   const { labels, t, language } = props
   const [rooms, setRooms] = React.useState<Room[]>()
-  const [selected, select] = React.useState<string>()
+  const [selected, select] = React.useState(props.initialRoomId)
   const [includeArchived, showArchived] = React.useState(false)
   const [loadedFilter, setLoadedFilter] = React.useState<boolean>()
   const [announcement, announce] = React.useState("")
@@ -66,11 +67,17 @@ export function RoomPanel(props: Props) {
   const visible = rooms?.filter(room => includeArchived || !room.archived)
   const loading = !failed && (!visible || (!visible.length && loadedFilter !== includeArchived))
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
-  const id = visible?.some(room => room.id === selected) ? selected : visible?.[0]?.id
+  const selectedExists = visible?.some(room => room.id === selected)
+  const atRequestedRoom = selected !== undefined && selected === props.initialRoomId
+  const missing = atRequestedRoom && loadedFilter === includeArchived && !selectedExists
+  const id = selectedExists ? selected : atRequestedRoom ? undefined : visible?.[0]?.id
   function updateRoom(updated: Room, action: RoomAction["action"]) {
     setRooms(current => current?.map(item => item.id === updated.id ? { ...item, ...updated } : item))
     if (action !== "rename") announce(t(action === "archive" ? "roomArchivedFeedback" : "roomRestoredFeedback", { title: updated.title }))
-    if (action === "archive" && !includeArchived) filter.current?.focus()
+    if (action === "archive" && !includeArchived) {
+      if (atRequestedRoom) select(undefined)
+      filter.current?.focus()
+    }
     refresh()
   }
   return h(React.Fragment, null, h("h2", null, labels.room),
@@ -79,6 +86,7 @@ export function RoomPanel(props: Props) {
     h("div", { role: "status" }, announcement),
     failed && h("p", { role: "alert" }, t("failed"), " ", h("button", { type: "button", onClick: refresh }, t("retry"))),
     loading && h("p", { role: "status" }, t("roomsLoading")),
+    !failed && missing && h("p", { role: "status" }, t("progressRoomUnavailable")),
     !failed && !loading && visible?.length === 0 && h("p", null, t(includeArchived ? "roomsEmpty" : "roomsActiveEmpty", { room: labels.room, coordinator: labels.coordinator })),
     !!visible?.length && h("div", { className: "bureau-rooms" },
       h("ul", { className: "bureau-room-list", "aria-label": labels.room }, visible.map(room => h("li", { key: room.id },
