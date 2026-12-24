@@ -163,6 +163,47 @@ test("only owners can read sidebar roles, including active and former member ses
   }, inject)
 })
 
+test("serves employee task sessions only via an authenticated same-origin owner GET", async () => {
+  const server = createServer()
+  const path = "/api/bureau/directory/task-sessions"
+  const inject = ((deps: string[], setup: (value: unknown) => void) => {
+    if (deps.length !== 1 || deps[0] !== "webServer") return
+    setup({ effect: (acquire: () => unknown) => acquire(), webServer: {
+      register(route: { path: string; auth: string; handler: Parameters<typeof createServer>[0] }) {
+        if (route.path !== path) return
+        expect(route.auth).toBe("required")
+        server.on("request", (req, res) => {
+          const kind = req.headers["x-test-peer"]
+          void (route.handler as Function)(req, res, kind ? { principal: { kind } } : undefined)
+        })
+      },
+    } })
+  }) as Host["inject"]
+  await boot(async () => {
+    expect(server.listenerCount("request")).toBe(1)
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const { port } = server.address() as { port: number }
+    const request = (employeeId?: string, init?: RequestInit) => fetch(`http://127.0.0.1:${port}${path}${employeeId ? `?employeeId=${employeeId}` : ""}`, init)
+    const owner = { "x-test-peer": "owner" }
+    try {
+      expect((await request("member")).status).toBe(403)
+      expect((await request("member", { headers: { "x-test-peer": "guest" } })).status).toBe(403)
+      expect((await request("member", { headers: { ...owner, "sec-fetch-site": "cross-site" } })).status).toBe(403)
+      expect((await request("member", { method: "POST", headers: owner })).status).toBe(405)
+      expect((await request(undefined, { headers: owner })).status).toBe(400)
+      const missing = await request("deleted", { headers: owner })
+      expect(missing.status).toBe(404)
+      expect(await missing.json()).toEqual({ code: "unknown_employee" })
+      const response = await request("member", { headers: owner })
+      expect(response.status).toBe(200)
+      expect(response.headers.get("cache-control")).toBe("no-store")
+      expect(await response.json()).toEqual([{ roomId: "room", title: "Work", archived: false, sessionId: "active-task",
+        current: { title: "Continue", status: "running" } }])
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
+  }, seedWork, inject)
+})
+
 async function seedWork(tables: Map<string, Map<string, unknown>>, home: string) {
   const set = (table: string, rows: Record<string, unknown>) =>
     tables.set(table, new Map(Object.entries(rows).map(([key, value]) => [key, { version: 1, value }])))

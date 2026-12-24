@@ -204,6 +204,18 @@ export const directoryStyles = `
 }
 .bureau-workspace-option:has(:checked) { border-color: var(--dsw-alias-border-selected); }
 .bureau-workspace-option small { grid-column: 2; }
+.bureau-task-sessions { margin-block: 16px; padding-block: 12px; border-block: 1px solid var(--dsw-alias-border-l2); font: var(--dsw-font-xs-13); }
+.bureau-task-sessions h3 { margin: 0 0 6px; font: inherit; font-weight: 650; }
+.bureau-task-sessions :is(ul, p) { margin: 0; }
+.bureau-task-sessions ul { list-style: none; padding: 0; }
+.bureau-task-session { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 8px; }
+.bureau-task-session + .bureau-task-session { border-block-start: 1px solid var(--dsw-alias-border-l2); }
+.bureau-task-session-info { display: flex; flex: 1 1 140px; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; min-width: 0; overflow-wrap: anywhere; }
+.bureau-task-session-step { display: flex; flex: 1 1 100%; min-width: 0; align-items: baseline; gap: 4px; }
+.bureau-task-session-step svg { align-self: center; }
+.bureau-task-session-archived { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
+.bureau-task-session-action { margin-inline-start: auto; }
+.bureau-task-session-feedback { flex-basis: 100%; }
 @container bureau-page (max-width: 680px) {
   .bureau-employees { padding-inline: 12px; }
   .bureau-employees-table :is(td, th, .bureau-employee-name-cell) { padding-inline: 6px; }

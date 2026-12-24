@@ -7,6 +7,7 @@ import type { DirectoryCommand, DirectorySnapshot, EmployeeInput, EmployeeView, 
 import { ConfirmDialog, Drawer, MoreMenu, MultiSelectTags, Switch } from "./directory-controls.js"
 import { DirectoryRequestError, directoryRequest } from "./directory-request.js"
 import { employeeGroups, selectEmployeeTemplate, type EmployeeDraft } from "./employee-view.js"
+import { EmployeeTaskSessions } from "./employee-task-sessions.js"
 
 const h = React.createElement
 const dictionaries = { en, zh }
@@ -135,8 +136,9 @@ function employeeField(label: string, input: React.ReactNode, error?: React.Reac
     h("label", { className: "bureau-employee-field" }, label, input), error)
 }
 
-function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close, returnFocus }: EditorProps & {
+function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close, returnFocus, focusTasks, openNativeSession }: EditorProps & {
   employee?: EmployeeView; snapshot: DirectorySnapshot; returnFocus(): HTMLElement | null
+  focusTasks: boolean; openNativeSession?: DirectOpen
 }) {
   const [base] = React.useState<EmployeeInput>(() => employee ?? blankEmployee)
   const [{ draft, template }, setEditor] = React.useState<EmployeeDraft>(() => ({ draft: base }))
@@ -173,14 +175,17 @@ function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close
   }
   const known = new Set(departments.map(({ id }) => id))
   const missing = draft.departmentIds.filter(id => !known.has(id))
+  const taskSessions = employee && h(EmployeeTaskSessions, { key: employee.id, employeeId: employee.id, t, initialFocus: focusTasks,
+    open: openNativeSession, busy, onOpened: close })
   return h(Drawer, { title: employee ? t("editEmployee", { name: employee.name }) : t("newEmployee"),
     onClose: close, closeLabel: t("close"), busy, returnFocus },
     h("form", { className: "bureau-employee-form", noValidate: true,
       onSubmit: (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (!busy) void save() } },
     h("div", { className: "bureau-overlay-body" },
+      focusTasks && taskSessions,
       h("fieldset", { className: "bureau-employee-fields", disabled: busy },
         employeeField(t("name"), h("input", { ref: nameInput, className: "bureau-input", value: draft.name, required: true,
-          "data-bureau-initial-focus": true, "aria-invalid": !!nameError, "aria-describedby": nameError ? nameErrorId : undefined,
+          "data-bureau-initial-focus": !focusTasks || undefined, "aria-invalid": !!nameError, "aria-describedby": nameError ? nameErrorId : undefined,
           maxLength: directoryNameLimit, onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
             submitName(undefined); change("name", event.currentTarget.value)
           } }), employeeError(t, nameError, nameErrorId)),
@@ -201,7 +206,8 @@ function EmployeeEditor({ t, employee, snapshot, mutate, busy, writeError, close
           onChange: values => change("departmentIds", values) }),
         capabilityTags("skills", t("skills"), t("skillsHelp")),
         capabilityTags("mcp", t("mcp"), t("mcpHelp")),
-        employeeError(t, serverNameError ? undefined : writeError))),
+        employeeError(t, serverNameError ? undefined : writeError)),
+      !focusTasks && taskSessions),
     h("div", { className: "bureau-overlay-footer" },
       busy && h("span", { role: "status", className: "bureau-control-note" }, t("saving")),
       workbenchButton(t("cancel"), { onClick: close, disabled: busy }),
@@ -273,7 +279,8 @@ function departmentColor(color?: string) {
 export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOpen } = {}) {
   const t = translator(props)
   const { snapshot, busy, saved, loadError, writeError, refresh, mutate, clearFeedback } = useDirectory(props.lang ?? "zh")
-  const [editor, setEditor] = React.useState<({ kind: "new" } | { kind: "edit" | "delete"; employee: EmployeeView }) & { trigger: HTMLElement }>()
+  const [editor, setEditor] = React.useState<({ kind: "new" } | { kind: "edit"; employee: EmployeeView; focusTasks?: boolean }
+    | { kind: "delete"; employee: EmployeeView }) & { trigger: HTMLElement }>()
   const [menuRow, setMenuRow] = React.useState<string>()
   const newButton = React.useRef<HTMLButtonElement>(null)
   const [toggle, setToggle] = React.useState<{ id: string; disabled: boolean }>()
@@ -342,8 +349,10 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
                   } }),
                 h(MoreMenu, { label: t("moreEmployee", { name }), open: menuRow === rowId,
                   onOpenChange: open => setMenuRow(current => open ? rowId : current === rowId ? undefined : current),
-                  actions: [{ label: t("edit"), onSelect: edit, disabled: busy || direct.attempt?.pending },
-                    { label: t("remove"), onSelect: deleting, danger: true, disabled: busy || direct.attempt?.pending }] })),
+                   actions: [{ label: t("edit"), onSelect: edit, disabled: busy || direct.attempt?.pending },
+                     { label: t("roomSessions"), onSelect: trigger => open({ kind: "edit", employee, trigger, focusTasks: true }),
+                       disabled: busy || direct.attempt?.pending },
+                     { label: t("remove"), onSelect: deleting, danger: true, disabled: busy || direct.attempt?.pending }] })),
               rowDirect && !rowDirect.workspaces && (rowDirect.pending
                 ? h("span", { role: "status", className: "bureau-control-note bureau-employee-direct-pending" }, t("openingDirect"))
                 : employeeError(t, rowDirect.error))))
@@ -351,8 +360,8 @@ export function EmployeePanel(props: PanelProps & { openNativeSession?: DirectOp
     direct.attempt?.workspaces && h(DirectDialog, { attempt: direct.attempt, t, close: direct.clear,
       returnFocus: restore(direct.attempt.trigger), confirm: id => { if (direct.attempt) void direct.run(direct.attempt, id) } }),
     snapshot && editor && editor.kind !== "delete" && h(EmployeeEditor,
-      { snapshot, employee: editor.kind === "edit" ? editor.employee : undefined, t, busy, writeError, mutate, close,
-        returnFocus: restore(editor.trigger) }),
+       { snapshot, employee: editor.kind === "edit" ? editor.employee : undefined, t, busy, writeError, mutate, close,
+         returnFocus: restore(editor.trigger), focusTasks: editor.kind === "edit" && !!editor.focusTasks, openNativeSession: props.openNativeSession }),
     editor?.kind === "delete" && h(ConfirmDialog, { title: t("remove"), onClose: close, closeLabel: t("close"),
       busy, returnFocus: restore(editor.trigger) },
     h("div", { className: "bureau-overlay-body" }, h("p", null, t("deleteEmployee", { name: editor.employee.name })), employeeError(t, writeError)),
