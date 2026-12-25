@@ -285,6 +285,43 @@ it("localizes a silent notification and snapshots the member name and custom roo
   }] }))
 })
 
+it.each(["silent then ordinary", "ordinary then silent", "two silent members"])(
+  "preserves silent provenance in one restarted owner wake: %s", async scenario => {
+    const f = await fixture(undefined, () => "en")
+    const { bureau, room, owner, agents, employeeId, startTurn, turnEnd } = f
+    let rooms = f.rooms
+    owner.agent.status = "running"
+    const silence = async (memberId: string, count: number) => {
+      await rooms.postUserMessage(room.id, { content: "Check in", mentions: [memberId] })
+      const { sessionId } = (await rooms.taskSessionFor(room.id, memberId))!
+      const task = agents.get(sessionId)!.agent
+      startTurn(task, 1, vi.mocked(task.followup).mock.lastCall![0])
+      turnEnd(task, 1)
+      await vi.waitFor(async () => expect((await rooms.readMessages(room.id, {})).messages.filter(row => row.notice === "silent")).toHaveLength(count))
+    }
+    const ordinary = () => rooms.postUserMessage(room.id, { content: "Other room news" })
+    if (scenario === "ordinary then silent") await ordinary()
+    await silence(employeeId, 1)
+    if (scenario === "silent then ordinary") await ordinary()
+    if (scenario === "two silent members") {
+      const { changedEmployees: [sam] } = await (await bureau.directory()).setEmployees([{ name: "Sam" }])
+      await rooms.addParticipants("owner", room.id, [sam!.id])
+      await silence(sam!.id, 2)
+    }
+    expect(owner.agent.followup).not.toHaveBeenCalled()
+    rooms = f.restart()
+    f.idle(owner.agent)
+    await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+    const text = vi.mocked(owner.agent.followup).mock.lastCall![0].content[0]!.text
+    expect(text).toContain("bureau_read_room")
+    if (scenario === "two silent members") {
+      expect(text).toMatch(/Multiple .*without/)
+      expect(text).not.toMatch(/\b(?:Lin|Sam)\b/)
+    } else expect(text).toContain("Lin finished the turn")
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(owner.agent.followup).toHaveBeenCalledOnce()
+  })
+
 it("deduplicates across Host and message store restart, and plain speech resets only that room/member pair", async () => {
   const f = await fixture()
   const { room, employeeId, owner, agents, create, startTurn, turnEnd } = f

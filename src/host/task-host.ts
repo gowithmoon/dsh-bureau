@@ -313,25 +313,30 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         if (unavailable.has(agent)) return restoreFailure
         if (received) handedOff.set(batch.id, sessionId)
         if (!received) {
-          const locale = batch.reason === "silent" ? language() : "zh"
-          const names = { ...defaultLabels[locale], ...overrides }
-          const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
-          const text = batch.reason === "silent" ? silentText(locale, names).wake(sender, room.title, room.id) :
-            `${sender}在${names.room}「${room.title}」${{ mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
           const handoff = await rooms.dispatchWake(roomId, target, () => {
             if (!live) return "session_unavailable"
             if (unavailable.has(agent)) return restoreFailure
             if (agent.status === "running") return "deferred"
+            // An unclaimed batch may have merged new intents while we waited
+            // for the room mutation queue; render the version being claimed.
+            const current = wakes.next(roomId, target)
+            if (current?.id !== batch.id || current.sessionId !== sessionId) return "retry"
+            const locale = current.reason === "silent" ? language() : "zh"
+            const names = { ...defaultLabels[locale], ...overrides }
+            const sender = current.senderName ?? (current.senderKind === "coordinator" ? names.coordinator : "用户")
+            const text = current.reason === "silent" ? silentText(locale, names).wake(sender, room.title, room.id, !!current.multipleSilent) :
+              `${sender}在${names.room}「${room.title}」${{ mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[current.reason]}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
             wakes.claim(batch.id)
-             // followup can start the driver synchronously. The exact ID must be
-             // available before the claim, and survive native enqueue + restart.
-             if (employeeId !== undefined) rooms.taskWakeOrigins.remember(batch.id, sessionId)
-             agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+            // followup can start the driver synchronously. The exact ID must be
+            // available before the claim, and survive native enqueue + restart.
+            if (employeeId !== undefined) rooms.taskWakeOrigins.remember(batch.id, sessionId)
+            agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
             handedOff.set(batch.id, sessionId)
             return "sent"
           })
           if (handoff === undefined) return "skipped"
           if (handoff === "deferred") return
+          if (handoff === "retry") continue
           if (handoff !== "sent") return handoff
         }
         // A handed-off batch is no longer pending, even before the flush completes.

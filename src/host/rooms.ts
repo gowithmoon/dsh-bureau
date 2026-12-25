@@ -478,7 +478,7 @@ export function createRooms(deps: Dependencies) {
     canDispatch,
     cancelWake,
     // Keep the synchronous native handoff inside the archive state check.
-    dispatchWake: prepareWake<"deferred" | "sent" | WakeWarning>,
+    dispatchWake: prepareWake<"deferred" | "retry" | "sent" | WakeWarning>,
     pruneTaskSessions: () => membership(async () => {
       for (const binding of taskRecords()) {
         const room = table.get(binding.roomId)

@@ -8,7 +8,7 @@ type Row = Omit<RoomMessage, "mentions" | "notice"> & { mentions: string; notice
 type WakeTarget = Pick<RoomWake, "target" | "reason" | "author">
 export type WakeBatch = {
   id: string; roomId: string; target: string; reason: WakeTarget["reason"]; senderKind: RoomMessage["senderKind"];
-  senderName: string | null; sessionId: string | null; claimed: number
+  senderName: string | null; sessionId: string | null; claimed: number; multipleSilent: number
 }
 export function openRoomMessages(path: string) {
   const db = new DatabaseSync(path)
@@ -27,7 +27,7 @@ export function openRoomMessages(path: string) {
       );
       PRAGMA user_version = 1;
     `)
-    else if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new StorageError("storage_incompatible")
+    else if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6) throw new StorageError("storage_incompatible")
     if (version === 0 || version === 1) db.exec(`
       CREATE TABLE wakes (
         id TEXT PRIMARY KEY, room_id TEXT NOT NULL, target TEXT NOT NULL,
@@ -60,6 +60,10 @@ export function openRoomMessages(path: string) {
         WHERE sender_kind = 'employee' AND (kind = 'report' OR mentions <> '[]');
       PRAGMA user_version = 5;
     `)
+    if (version < 6) db.exec(`
+      ALTER TABLE wakes ADD COLUMN multiple_silent INTEGER NOT NULL DEFAULT 0 CHECK (multiple_silent IN (0, 1));
+      PRAGMA user_version = 6;
+    `)
     db.exec("COMMIT")
     db.exec("PRAGMA journal_mode = WAL")
     // The room/seq index supplies MAX and keyset pagination. A single statement assigns and inserts the next seq atomically.
@@ -73,9 +77,12 @@ export function openRoomMessages(path: string) {
     const latest = db.prepare("SELECT created_at AS at FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1")
     const enqueue = db.prepare(`INSERT INTO wakes (id, room_id, target, reason, sender_kind, sender_name)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (room_id, target) WHERE claimed = 0 DO UPDATE SET
-      reason = excluded.reason, sender_kind = excluded.sender_kind, sender_name = excluded.sender_name`)
+      multiple_silent = CASE WHEN wakes.reason = 'silent' AND excluded.reason = 'silent' THEN 1 ELSE wakes.multiple_silent END,
+      reason = CASE WHEN wakes.reason = 'silent' THEN wakes.reason ELSE excluded.reason END,
+      sender_kind = CASE WHEN wakes.reason = 'silent' THEN wakes.sender_kind ELSE excluded.sender_kind END,
+      sender_name = CASE WHEN wakes.reason = 'silent' THEN wakes.sender_name ELSE excluded.sender_name END`)
     const next = db.prepare(`SELECT id, room_id roomId, target, reason, sender_kind senderKind, sender_name senderName,
-      session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
+      session_id sessionId, claimed, multiple_silent multipleSilent FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
     const forTarget = db.prepare("SELECT id, session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ?")
     const all = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes")
     const forSession = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes WHERE session_id = ?")
