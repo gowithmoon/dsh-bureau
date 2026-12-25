@@ -150,7 +150,6 @@ export function createTaskStatus(readCold: (id: string) => Promise<readonly Nati
     return entry.state
   }
   return {
-    isLoaded: (id: string) => sessions.has(id),
     add(agent: StatusAgent) {
       const { session } = agent
       const id = session.header.id

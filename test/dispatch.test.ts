@@ -566,6 +566,28 @@ it("reports only this session's running background jobs and subagents even when 
   expect((await query()).background).toEqual({ jobs: [], subagents: [] })
 })
 
+it("stops reporting a finished subagent on the next query of its unloaded parent", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  const sessionId = "unloaded-lin"
+  await f.rooms.bindRoomSession(f.room.id, f.employeeId, sessionId)
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const child = { id: "review", kind: "child", label: "Review" }
+  f.subagents.mockResolvedValue([{ ...child, activity: "running" }])
+  vi.useFakeTimers({ toFake: ["Date"] })
+  try {
+    expect(await query()).toMatchObject({ state: "idle", background: { subagents: [{ id: "review", label: "Review" }] } })
+    f.subagents.mockResolvedValue([{ ...child, activity: "inactive" }])
+    expect(await query()).toMatchObject({ state: "idle", background: { subagents: [] } })
+    expect(f.readNative).toHaveBeenCalledExactlyOnceWith(sessionId)
+    expect(f.resolve).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.flush).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
 it("does not repeatedly open an unavailable cold log, but recovers after a bounded retry delay", async () => {
   const f = await fixture()
   const { attach } = coordinatorHost(f)
@@ -585,11 +607,9 @@ it("does not repeatedly open an unavailable cold log, but recovers after a bound
     expect(await query()).toMatchObject({ state: "idle" })
     expect(await query()).not.toHaveProperty("lastTurn")
     expect(f.readNative).toHaveBeenCalledExactlyOnceWith(sessionId)
-    expect(f.subagents).toHaveBeenCalledExactlyOnceWith(sessionId)
     vi.setSystemTime(now + 15_100)
     expect(await query()).toMatchObject({ state: "idle", lastTurn: { endedAt: now, outcome: "completed" } })
     expect(f.readNative).toHaveBeenCalledTimes(2)
-    expect(f.subagents).toHaveBeenCalledTimes(2)
     expect(f.resolve).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
 })

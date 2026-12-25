@@ -74,38 +74,23 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     let live = true
     const coldReads = new Map<string, Promise<readonly NativeEvent[]>>()
     let readingCold: Promise<unknown> = Promise.resolve()
-    function serializeCold<T>(read: () => Promise<T>) {
-      const next = readingCold.then(read)
-      readingCold = next.catch(() => {})
-      return next
-    }
     function readCold(id: string) {
       const pending = coldReads.get(id)
       if (pending) return pending
       // DSH's JSONL backend reads the whole log even with a ranged read.
       // Serialize cold history reads, and share a session's concurrent requests.
-      const reading = serializeCold(async () => {
+      const reading = readingCold.then(async () => {
         if (!live) throw new Error("Task host is unavailable")
         return (await ctx.sessionQuery.readSession(id)).events
       }).finally(() => coldReads.delete(id))
+      readingCold = reading.catch(() => {})
       coldReads.set(id, reading)
       return reading
     }
     const status = createTaskStatus(readCold)
-    const coldChildren = new Map<string, { until: number; result: Promise<MemberBackground["subagents"]> }>()
-    function readSubagents(id: string) {
-      if (status.isLoaded(id)) return runningSubagents(ctx, id)
-      // Catalog cache misses can also open persisted logs in DSH.
-      const cached = coldChildren.get(id)
-      if (cached && cached.until > Date.now()) return cached.result
-      const entry = { until: Infinity, result: serializeCold(() => live ? runningSubagents(ctx, id) : Promise.resolve([]))
-        .finally(() => { entry.until = Date.now() + 15_000 }) }
-      coldChildren.set(id, entry)
-      return entry.result
-    }
     readStatus = async (id, diagnostics = true) => {
       if (!diagnostics) return status.read(id, false)
-      const [snapshot, subagents] = await Promise.all([status.read(id), readSubagents(id)])
+      const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(ctx, id)])
       const jobs = ctx.get("jobs") as Jobs | undefined
       return { ...snapshot, background: { subagents,
         jobs: (jobs?.list(id) ?? []).filter(job => job.owner === id && job.status === "running").map(backgroundIdentity) } }
@@ -139,7 +124,6 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     }
     releaseSession = id => {
       status.remove(id)
-      coldChildren.delete(id)
       for (const [agent, release] of attached) if (agent.id === id) release.room()
     }
     function attach(agent: SessionAgent) {
@@ -167,7 +151,6 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             text: () => `Your task room id is ${binding.roomId}.` }))
         } catch (error) { for (const dispose of disposers.reverse()) dispose(); disposeMember(); throw error }
         attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
-        coldChildren.delete(agent.id)
         status.add(agent)
         return true
       })().finally(() => { attaching.delete(agent) })
