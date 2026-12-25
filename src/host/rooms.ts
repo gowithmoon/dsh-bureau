@@ -10,6 +10,8 @@ import { serialQueue, StorageError } from "./storage.js"
 import type { WakeWarning } from "../shared/rooms.js"
 import { planRoomWakes, summarizeProgress, type RoomWakeTarget } from "../shared/room-rules.js"
 import { memberHistory } from "./member-history.js"
+import type { TaskStatus } from "./task-status.js"
+import type { MemberStatus, RoomMemberStatus } from "../shared/member-status.js"
 
 const messages = {
   unknown_caller: "This operation requires a Bureau coordinator conversation.",
@@ -108,6 +110,8 @@ interface Dependencies {
   wake?(request: RoomWake): Promise<WakeWarning | "skipped" | undefined>
   onTaskRemoved?(sessionId: string): void
   onSessionRolesChange?(): void
+  taskStatus?(sessionId: string): Promise<TaskStatus> | undefined
+  wasWakeHandedOff?(wakeId: string, sessionId: string): boolean
 }
 
 export function createRooms(deps: Dependencies) {
@@ -210,6 +214,27 @@ export function createRooms(deps: Dependencies) {
     const room = find(roomId)
     if (room.ownerSessionId !== owner) throw new RoomError("forbidden")
     return room
+  }
+  async function projectMemberStatus(room: Room, employeeId?: unknown): Promise<RoomMemberStatus> {
+    if (employeeId !== undefined && (!isId(employeeId) || !room.participantIds.includes(employeeId)))
+      throw new RoomError("invalid_input")
+    const bindings = new Map(taskRecords().filter(row => row.roomId === room.id).map(row => [row.employeeId, row]))
+    const members = (await Promise.all((employeeId === undefined ? room.participantIds : [employeeId]).map(async (id): Promise<MemberStatus | undefined> => {
+      const employee = employees.get(id)
+      if (!employee) return
+      const binding = await verifiedTask(bindings.get(id))
+      const status = binding && await deps.taskStatus?.(binding.sessionId)
+      const queuedWakes = deps.messages.wakes.forTarget(room.id, id)
+        .filter(wake => !wake.claimed || wake.sessionId === null || !deps.wasWakeHandedOff?.(wake.id, wake.sessionId)).length
+      const state = !binding ? "not_started" : status?.running
+        ? status.pendingApproval ? "awaiting_approval" : "working"
+        : queuedWakes > 0 ? "queued" : "idle"
+      return { employeeId: id, name: employee.name, disabled: employee.disabled,
+        state, queuedWakes, ...(binding && { sessionId: binding.sessionId }),
+        ...(status?.running && status.startedAt !== undefined && { turn: { startedAt: status.startedAt, runningMs: Math.max(0, Date.now() - status.startedAt) } }),
+        ...(status?.running && status.pendingApproval && { pendingApproval: status.pendingApproval }) }
+    }))).filter(row => row !== undefined)
+    return { roomId: room.id, members }
   }
   async function roomCaller(sessionId: unknown, roomId: unknown) {
     if (!isId(sessionId)) throw new RoomError("unknown_caller")
@@ -416,6 +441,12 @@ export function createRooms(deps: Dependencies) {
       deps.onChange?.(room.id)
       return { roomId: card.roomId, updatedAt: card.updatedAt }
     }),
+    memberStatus: (sessionId: unknown, roomId: unknown, employeeId?: unknown) => membership(async () => {
+      if (!isId(roomId)) throw new RoomError("invalid_input")
+      return projectMemberStatus(await ownedRoom(sessionId, roomId), employeeId)
+    }),
+    // Owner-gated host routes may reuse the projection without a coordinator caller.
+    readMemberStatus: (roomId: unknown, employeeId?: unknown) => membership(() => projectMemberStatus(find(roomId), employeeId)),
     bindRoomSession: (roomId: string, employeeId: string, sessionId: string, replaces?: string) => membership(async () => {
       const room = find(roomId)
       assertEditable(room)

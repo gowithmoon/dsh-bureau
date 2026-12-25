@@ -5,15 +5,15 @@ import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import type { MemberAgent } from "./member-access.js"
 import { installRoomTools } from "./room-tools.js"
 import type { RoomWake, WakeWarning } from "./rooms.js"
+import { createTaskStatus, type NativeEvent } from "./task-status.js"
 
 type Bureau = ReturnType<typeof createBureau>
 interface SessionAgent extends MemberAgent {
-  session: { header: { id: string; cwd?: string }; readEvents(): Promise<readonly NativeEvent[]> }
+  session: { header: { id: string; cwd?: string }; readonly seq: number; readEvents(from?: number, to?: number): Promise<readonly NativeEvent[]> }
   readonly status: "idle" | "running"
   ctx: MemberAgent["ctx"] & { tools: { register(options: object): () => void } }
   followup(message: { id: string; role: "user"; source: { kind: "user" }; content: { type: "text"; text: string }[] }): void
 }
-interface NativeEvent { type: string; data: unknown }
 function hasWakeReceipt(events: readonly NativeEvent[], id: string) {
   return events.some(event => event.type === "agent/inbox/spliced" &&
     (event.data as { inserted: { id: string }[] }).inserted.some(item => item.id === id))
@@ -49,6 +49,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
+  const status = createTaskStatus()
+  const handedOff = new Map<string, string>()
   host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const coordinators = coordinatorBindings(bureau.storage)
     const labels = coordinatorLabels(bureau.storage)
@@ -59,11 +61,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     let live = true
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
+      status.remove(agent.id, agent)
       const dispose = attached.get(agent)
       attached.delete(agent)
       dispose?.room(); dispose?.member()
     }
     releaseSession = id => {
+      status.remove(id)
       for (const [agent, release] of attached) if (agent.id === id) release.room()
     }
     function attach(agent: SessionAgent) {
@@ -91,6 +95,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             text: () => `Your task room id is ${binding.roomId}.` }))
         } catch (error) { for (const dispose of disposers.reverse()) dispose(); disposeMember(); throw error }
         attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
+        status.add(agent)
         return true
       })().finally(() => { attaching.delete(agent) })
       attaching.set(agent, task)
@@ -193,6 +198,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         const received = batch.claimed && hasWakeReceipt(await agent.session.readEvents(), batch.id)
         if (!live) return "session_unavailable"
         if (unavailable.has(agent)) return restoreFailure
+        if (received) handedOff.set(batch.id, sessionId)
         if (!received) {
           const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
           const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]
@@ -203,6 +209,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             if (agent.status === "running") return "deferred"
             wakes.claim(batch.id)
             agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+            handedOff.set(batch.id, sessionId)
             return "sent"
           })
           if (handoff === undefined) return "skipped"
@@ -210,7 +217,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           if (handoff !== "sent") return handoff
         }
         if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
-        if (live) { wakes.acknowledge(batch.id); rooms.clearWakeWarning(roomId, target) }
+        if (live) { wakes.acknowledge(batch.id); handedOff.delete(batch.id); rooms.clearWakeWarning(roomId, target) }
       }
       return "session_unavailable"
     }
@@ -245,7 +252,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     }
     // The turn boundary itself may precede driver quiescence; idle is the final gate.
     ctx.on("session/event", (session, event) => {
-      if (event.type !== "turn/end" || !live) return
+      if (!live) return
+      status.update(session, event)
+      if (event.type !== "turn/end") return
       const sessionId = session.header.id
       void bureau.handleTurnEnd(sessionId, event.data)
         .catch(() => { if (live) console.error("Bureau could not record task turn failure", { sessionId }) })
@@ -263,11 +272,14 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         live = false
         deliver = undefined
         releaseSession = undefined
+        handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
       }
     }, "bureau: task session lifecycle")
   })
   return {
+    status: status.read,
+    wasWakeHandedOff: (wakeId: string, sessionId: string) => handedOff.get(wakeId) === sessionId,
     wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
     release: (id: string) => releaseSession?.(id),
   }

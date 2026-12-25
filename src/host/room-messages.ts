@@ -65,6 +65,7 @@ export function openRoomMessages(path: string) {
       reason = excluded.reason, sender_kind = excluded.sender_kind, sender_name = excluded.sender_name`)
     const next = db.prepare(`SELECT id, room_id roomId, target, reason, sender_kind senderKind, sender_name senderName,
       session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
+    const forTarget = db.prepare("SELECT id, session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ?")
     const all = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes")
     const forSession = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes WHERE session_id = ?")
     // Repoint even a claimed wake after the owning task session was replaced. Keep the
@@ -116,6 +117,7 @@ export function openRoomMessages(path: string) {
       },
       wakes: {
         next: (roomId: string, target: string) => next.get(roomId, target) as WakeBatch | undefined,
+        forTarget: (roomId: string, target: string) => forTarget.all(roomId, target) as Pick<WakeBatch, "id" | "sessionId" | "claimed">[],
         list: (sessionId?: string) => (sessionId === undefined ? all.all() : forSession.all(sessionId)) as Pick<WakeBatch, "roomId" | "target">[],
         bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target, sessionId) },
         claim: (id: string) => { claim.run(id) },

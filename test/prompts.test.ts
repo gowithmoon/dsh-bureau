@@ -19,7 +19,7 @@ test("the fixed protocol preserves the coordinator's complete tool vocabulary an
   const protocol = renderCoordinatorPrompt({}).split("\n\nFixed collaboration protocol:\n")[1]!
 
   expect([...new Set(protocol.match(/\b(?:bureau_\w+|ask_user_question)\b/g))].sort()).toEqual([
-    "ask_user_question", "bureau_add_participant", "bureau_create_room", "bureau_list_employees", "bureau_progress",
+    "ask_user_question", "bureau_add_participant", "bureau_create_room", "bureau_list_employees", "bureau_member_status", "bureau_progress",
     "bureau_read_room", "bureau_send_message", "bureau_set_employees", "bureau_toolset",
   ])
   expect(protocol).toMatch(/Start with bureau_list_employees\..*bureau_toolset.*bureau_set_employees/)

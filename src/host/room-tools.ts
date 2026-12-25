@@ -51,6 +51,9 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
       shape({ roomId: string, afterSeq: cursor, limit: { type: "integer", minimum: 1, maximum: 100 } }, ["roomId"]),
       async (args, id) => (await bureau.rooms()).readRoom(id, args.roomId, args))
     if (role === "employee") return dispose
+    register("bureau_member_status", "Inspect the current member status in a task room owned by this coordinator conversation.",
+      shape({ roomId: string, employeeId: string }, ["roomId"]),
+      async (args, id) => (await bureau.rooms()).memberStatus(id, args.roomId, args.employeeId))
     register("bureau_progress", "Replace the current progress card of a task room owned by this coordinator conversation.",
       shape({ roomId: string, steps: { type: "array", maxItems: 20, items: shape({
         title: { ...string, maxLength: 200 }, status: { enum: ["pending", "running", "done", "blocked", "failed"] },
