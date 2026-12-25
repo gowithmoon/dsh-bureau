@@ -6,7 +6,6 @@ import type { ProgressCard, ProgressStatus, RoomMemberSummary, WebRoomDetails } 
 import type { Translate } from "./coordinator.js"
 import { RoomAvatar } from "./room-avatar.js"
 import { useRoomEscapeLayer } from "./room-escape-context.js"
-import { PageLoadFailure } from "./page-status.js"
 import { button, EmptyState, InlineConfirmation } from "./workbench-controls.js"
 
 const h = React.createElement
@@ -54,8 +53,35 @@ function WorkingTime({ startedAt, language, t }: { startedAt: number; language: 
   return h("span", { className: "bureau-room-person-elapsed" }, t("roomStatusWorkingTime", { elapsed }))
 }
 
-function ParticipantStatus({ member, name, labels, language, t, busy, open }: {
-  member: RoomMemberSummary; name: string; labels: Labels; language: string; t: Translate; busy: boolean; open(id: string): void
+export function approvalKey({ state, sessionId, employeeId, pendingApprovalAskedAt, pendingApprovalToolName }: RoomMemberSummary) {
+  return state === "awaiting_approval" && sessionId ? JSON.stringify([employeeId, sessionId, pendingApprovalAskedAt, pendingApprovalToolName]) : undefined
+}
+
+function ApprovalAction({ content, actionTitle, t, busy, failed, open }: {
+  content: React.ReactNode; actionTitle: string; t: Translate; busy: boolean; failed: boolean; open(): void
+}) {
+  const control = React.useRef<HTMLButtonElement>(null)
+  React.useLayoutEffect(() => {
+    const target = control.current
+    const row = target?.closest<HTMLElement>("li")
+    const heading = row?.closest("section")?.querySelector<HTMLElement>("h3")
+    return () => {
+      if (target !== document.activeElement) return
+      queueMicrotask(() => {
+        if (target?.isConnected || document.activeElement !== document.body) return
+        if (row?.isConnected) row.focus()
+        else if (heading?.isConnected) heading.focus()
+      })
+    }
+  }, [])
+  return h("button", { ref: control, type: "button", className: "bureau-room-person-status", "aria-disabled": busy || undefined,
+    title: actionTitle, onClick: () => { if (!busy) open() } }, content,
+    h("span", { className: "bureau-room-person-action" }, failed ? t("retry") : t("roomStatusOpenSession")))
+}
+
+function ParticipantStatus({ member, name, labels, language, t, busy, opening, failed, open }: {
+  member: RoomMemberSummary; name: string; labels: Labels; language: string; t: Translate; busy: boolean;
+  opening: boolean; failed: boolean; open(key: string, id: string): void
 }) {
   const { state, sessionId, queuedWakes, startedAt, pendingApprovalToolName } = member
   const status = t(`roomStatus_${state}`)
@@ -64,13 +90,14 @@ function ParticipantStatus({ member, name, labels, language, t, busy, open }: {
     state === "awaiting_approval" && pendingApprovalToolName && ` · ${pendingApprovalToolName}`)]
   const className = "bureau-room-person-status"
   const actionTitle = t("roomStatusOpenTask", { name, room: labels.room })
-  const label = state === "awaiting_approval" && sessionId
-    ? h("button", { type: "button", className, "aria-disabled": busy || undefined, title: actionTitle,
-      "aria-label": `${status}${pendingApprovalToolName ? ` · ${pendingApprovalToolName}` : ""} — ${actionTitle}`,
-      onClick: () => { if (!busy) open(sessionId) } }, content)
+  const key = approvalKey(member)
+  const label = key && sessionId
+    ? h(ApprovalAction, { key, content, actionTitle, t, busy, failed, open: () => open(key, sessionId) })
     : h("span", { className }, content)
-  return h("div", { className: "bureau-room-person-activity" }, label,
-    queuedWakes > 0 && h("span", { className: "bureau-room-person-queue" }, t("roomStatusQueueCount", { count: queuedWakes.toLocaleString(language) })))
+  return h(React.Fragment, null, h("div", { className: "bureau-room-person-activity" }, label,
+    queuedWakes > 0 && h("span", { className: "bureau-room-person-queue" }, t("roomStatusQueueCount", { count: queuedWakes.toLocaleString(language) }))),
+    opening && h("p", { className: "bureau-room-person-feedback", role: "status" }, t("roomOwnerOpening")),
+    failed && h("p", { className: "bureau-room-person-feedback", role: "alert" }, t("roomStatusOpenFailed")))
 }
 
 function InspectorProgress({ label, progress, t, date, language }: {
@@ -92,11 +119,11 @@ function InspectorProgress({ label, progress, t, date, language }: {
     progress && h("p", { className: "bureau-room-progress-updated" }, t("roomProgressUpdated", { time: date.format(progress.updatedAt) })))
 }
 
-export function RoomInspector({ id, detail, labels, t, language, shown, dismiss, busy, archivePending, mutationFailed, archive, restore, openTask,
-  openingTask, taskOpenFailure }: {
+export function RoomInspector({ id, detail, labels, t, language, shown, focusParticipants, dismiss, busy, archivePending, mutationFailed, archive, restore, openTask,
+  openingApproval, failedApproval }: {
   id: string; detail: WebRoomDetails; labels: Labels; t: Translate; language: string
-  shown: boolean; dismiss(): void; busy: boolean; archivePending: boolean; mutationFailed: boolean; archive(): void; restore(): void; openTask(id: string): void
-  openingTask: boolean; taskOpenFailure?: () => void
+  shown: boolean; focusParticipants: boolean; dismiss(): void; busy: boolean; archivePending: boolean; mutationFailed: boolean; archive(): void; restore(): void;
+  openTask(key: string, id: string): void; openingApproval?: string; failedApproval?: string
 }) {
   const { room, participants } = detail
   const statusById = new Map(detail.memberStatus.map(member => [member.employeeId, member]))
@@ -104,6 +131,7 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
   const archiveButton = React.useRef<HTMLButtonElement>(null)
   const cancelButton = React.useRef<HTMLButtonElement>(null)
   const closeButton = React.useRef<HTMLButtonElement>(null)
+  const participantsHeading = React.useRef<HTMLHeadingElement>(null)
   const confirmation = React.useRef<HTMLDivElement>(null)
   const restoreArchiveFocus = React.useRef(false)
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
@@ -113,7 +141,9 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
     const target = confirming ? cancelButton : archiveButton
     target.current?.focus()
   }, [confirming])
-  React.useLayoutEffect(() => { if (shown) closeButton.current?.focus() }, [shown])
+  React.useLayoutEffect(() => {
+    if (shown) (focusParticipants ? participantsHeading : closeButton).current?.focus()
+  }, [shown, focusParticipants])
   const setConfirmation = React.useCallback((value: boolean) => {
     restoreArchiveFocus.current = true
     confirm(value)
@@ -132,20 +162,20 @@ export function RoomInspector({ id, detail, labels, t, language, shown, dismiss,
     button(h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
       h("path", { d: marks.failed })), { ref: closeButton, "aria-label": t("roomCloseDetails"), onClick: close })),
   h(InspectorProgress, { label: labels.progress, progress: detail.progress, t, date, language }),
-  h("section", { className: "bureau-room-inspector-panel" }, h("h3", null, t("roomParticipants"),
+   h("section", { className: "bureau-room-inspector-panel" }, h("h3", { ref: participantsHeading, tabIndex: -1 }, t("roomParticipants"),
      h("span", { className: "bureau-room-progress-count" }, participants.length.toLocaleString(language))),
      h("ul", { className: "bureau-room-people" },
        h("li", null, h(RoomAvatar, { name: labels.coordinator, kind: "coordinator" }), h("strong", null, labels.coordinator)),
-        participants.map(person => {
-          const member = statusById.get(person.id)
-          return h("li", { key: person.id }, h(RoomAvatar, { name: person.name, color: person.color }),
-            h("div", { className: "bureau-room-person-info" },
-              h("div", null, h("strong", null, person.name), person.title && h("span", { className: "bureau-room-person-title" }, person.title)),
-              member && h(ParticipantStatus, { member, name: person.name, labels, language, t, busy, open: openTask })))
-        })),
-       participants.length === 0 && h(EmptyState, { className: "bureau-room-list-note", message: t("roomParticipantsEmpty", labels) }),
-       openingTask && h("p", { className: "bureau-room-progress-updated", role: "status" }, t("roomOwnerOpening")),
-       taskOpenFailure && h(PageLoadFailure, { message: t("roomStatusOpenFailed"), retryLabel: t("retry"), retry: taskOpenFailure, busy })),
+         participants.map(person => {
+           const member = statusById.get(person.id)
+           const key = member && approvalKey(member)
+           return h("li", { key: person.id, tabIndex: -1 }, h(RoomAvatar, { name: person.name, color: person.color }),
+             h("div", { className: "bureau-room-person-info" },
+               h("div", null, h("strong", null, person.name), person.title && h("span", { className: "bureau-room-person-title" }, person.title)),
+               member && h(ParticipantStatus, { member, name: person.name, labels, language, t, busy, open: openTask,
+                 opening: !!key && key === openingApproval, failed: !!key && key === failedApproval })))
+         })),
+        participants.length === 0 && h(EmptyState, { className: "bureau-room-list-note", message: t("roomParticipantsEmpty", labels) })),
   h("section", { className: "bureau-room-inspector-panel" }, h("h3", null, t("roomInformation")),
     h("dl", { className: "bureau-room-facts" }, h("dt", null, t("roomWorkspace")), h("dd", { className: "bureau-room-workspace" }, room.workspacePath),
       h("dt", null, t("roomCreatedAt")), h("dd", null, h("time", { dateTime: new Date(room.createdAt).toISOString() }, date.format(room.createdAt))))),

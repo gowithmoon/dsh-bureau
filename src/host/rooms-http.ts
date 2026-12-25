@@ -26,14 +26,15 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
         if (id === null) {
           const list = await rooms.list({ includeArchived: query.get("includeArchived") === "true" })
           const items: WebRoomListItem[] = await Promise.all(list.map(async room => ({ ...room,
-            hasPendingApproval: (await rooms.readMemberStatus(room.id)).members.some(member => member.state === "awaiting_approval"),
+            hasPendingApproval: (await rooms.readMemberStatus(room.id, undefined, false)).members.some(member => member.state === "awaiting_approval"),
           })))
           return send(200, items)
         }
         const detail = await rooms.details(id)
-        const { members } = await rooms.readMemberStatus(id)
+        const { members } = await rooms.readMemberStatus(id, undefined, false)
         const memberStatus = members.map(({ employeeId, sessionId, disabled, state, queuedWakes, turn, pendingApproval }): RoomMemberSummary => ({
           employeeId, sessionId, disabled, state, queuedWakes, startedAt: turn?.startedAt, pendingApprovalToolName: pendingApproval?.toolName,
+          pendingApprovalAskedAt: pendingApproval?.askedAt,
         }))
         return send(200, { ...detail, memberStatus } satisfies WebRoomDetails)
       }

@@ -93,6 +93,7 @@
     "roomStatusWorkingTime": "· {elapsed}",
     "roomStatusQueueCount": "In queue: {count}",
     "roomStatusOpenTask": "Open {name}’s task session in {room}",
+    "roomStatusOpenSession": "Open session",
     "roomStatusOpenFailed": "Could not open the task session.",
     "progressEmpty": "No {progress} yet.",
     "progressTab": "Task {progress}",

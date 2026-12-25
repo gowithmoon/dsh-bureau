@@ -35,6 +35,7 @@ export interface RoomDetails {
 export type RoomMemberSummary = Pick<MemberStatus, "employeeId" | "sessionId" | "disabled" | "state" | "queuedWakes"> & {
   startedAt?: number
   pendingApprovalToolName?: string
+  pendingApprovalAskedAt?: number
 }
 export type WebRoomDetails = RoomDetails & { memberStatus: RoomMemberSummary[] }
 export type WebRoomListItem = RoomListItem & { hasPendingApproval: boolean }

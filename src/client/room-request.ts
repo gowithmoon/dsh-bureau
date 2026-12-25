@@ -22,7 +22,8 @@ function validSummary(value: unknown): value is RoomMemberSummary {
     typeof item.queuedWakes === "number" && Number.isSafeInteger(item.queuedWakes) && item.queuedWakes >= 0 &&
     (item.sessionId === undefined || typeof item.sessionId === "string") &&
     (item.startedAt === undefined || Number.isFinite(item.startedAt)) &&
-    (item.pendingApprovalToolName === undefined || typeof item.pendingApprovalToolName === "string")
+    (item.pendingApprovalToolName === undefined || typeof item.pendingApprovalToolName === "string") &&
+    (item.pendingApprovalAskedAt === undefined || Number.isFinite(item.pendingApprovalAskedAt))
 }
 
 export async function readRoomDetails(id: string, signal: AbortSignal): Promise<WebRoomDetails> {

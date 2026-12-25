@@ -7,7 +7,7 @@ import type { Translate } from "./coordinator.js"
 import { openRoomOwner, type RoomOwnerOpenError } from "./coordinator-request.js"
 import { directoryRequest } from "./directory-request.js"
 import { InlineStatus, PageLoadFailure, PageLoading } from "./page-status.js"
-import { MemberStatusIcon, RoomInspector, StepIcon } from "./room-inspector.js"
+import { approvalKey, MemberStatusIcon, RoomInspector, StepIcon } from "./room-inspector.js"
 import { subscribeRoomUpdates } from "./room-updates.js"
 import { createRoomEscape } from "./room-escape.js"
 import { RoomEscapeContext } from "./room-escape-context.js"
@@ -168,11 +168,13 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   })
   const [detail, setDetail] = React.useState<WebRoomDetails>()
   const [editing, edit] = React.useState(false)
-  const [showInspector, setInspector] = React.useState(false)
+  const [inspector, setInspector] = React.useState<"details" | "approval">()
+  const showInspector = inspector !== undefined
   const [roomEscape] = React.useState(createRoomEscape)
   const renameForm = React.useRef<HTMLFormElement>(null)
   const inspectorId = React.useId()
   const inspectorToggle = React.useRef<HTMLButtonElement>(null)
+  const approvalToggle = React.useRef<HTMLButtonElement>(null)
   const backButton = React.useRef<HTMLButtonElement>(null)
   const renameButton = React.useRef<HTMLButtonElement>(null)
   const titleInput = React.useRef<HTMLInputElement>(null)
@@ -184,12 +186,14 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const [title, setTitle] = React.useState("")
   const [renamed, setRenamed] = React.useState(false)
   const [detailFailed, setDetailFailed] = React.useState(false)
-  const [failure, setFailure] = React.useState<RoomAction["action"] | { message: RoomOwnerOpenError | "roomStatusOpenFailed"; retry: () => void }>()
-  const [operation, setOperation] = React.useState<"open" | "open-task" | RoomAction["action"]>()
-  const busy = operation !== undefined
+  const [failure, setFailure] = React.useState<RoomAction["action"] | { message: RoomOwnerOpenError; retry: () => void }>()
+  const [operation, setOperation] = React.useState<"open" | RoomAction["action"]>()
+  const [approval, setApproval] = React.useState<{ key: string; phase: "opening" | "failed" }>()
+  const busy = operation !== undefined || approval?.phase === "opening"
   const [revision, reload] = React.useReducer((x: number) => x + 1, 0)
   const [detailRefresh] = React.useState(createRoomRefresh)
   const pending = React.useRef<AbortController | null>(null)
+  const approvalRequest = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => pending.current?.abort(), [])
   React.useEffect(() => detailRefresh.read(signal => readRoomDetails(id, signal),
     value => { setDetail(value); setDetailFailed(false) }, () => setDetailFailed(true)).dispose, [detailRefresh, id, revision, activity])
@@ -203,9 +207,11 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     else if (returnRenameFocus.current) { returnRenameFocus.current = false; renameButton.current?.focus() }
   }, [editing])
   const closeInspector = React.useCallback(() => {
-    setInspector(false)
-    inspectorToggle.current?.focus()
-  }, [])
+    setInspector(undefined)
+    const approval = approvalToggle.current
+    const trigger = inspector === "approval" && approval?.getClientRects().length ? approval : inspectorToggle.current
+    trigger?.focus()
+  }, [inspector])
   React.useLayoutEffect(() => roomEscape.register("inspector", () => {
     if (!showInspector || !inspectorToggle.current?.getClientRects().length) return false
     closeInspector()
@@ -220,21 +226,30 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     window.addEventListener("keydown", escape, true)
     return () => window.removeEventListener("keydown", escape, true)
   }, [roomEscape])
-  async function run(kind: NonNullable<typeof operation>, task: (signal: AbortSignal) => Promise<RoomOwnerOpenError | "roomStatusOpenFailed" | void>) {
+  async function run(kind: NonNullable<typeof operation>, task: (signal: AbortSignal) => Promise<RoomOwnerOpenError | void>) {
     if (pending.current) return
     const controller = new AbortController()
     pending.current = controller; setOperation(kind)
-    if (kind !== "open" && kind !== "open-task") setFailure(undefined)
+    if (kind !== "open") setFailure(undefined)
     try {
       const message = await task(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
       if (!controller.signal.aborted) setFailure(message ? { message, retry: () => void run(kind, task) } : undefined)
     }
-    catch { if (!controller.signal.aborted && kind !== "open" && kind !== "open-task") setFailure(kind) }
+    catch { if (!controller.signal.aborted && kind !== "open") setFailure(kind) }
     finally { pending.current = null; if (!controller.signal.aborted) setOperation(undefined) }
   }
-  const ownerFailure = typeof failure === "object" && failure.message !== "roomStatusOpenFailed" ? failure : undefined
-  const taskOpenFailure = typeof failure === "object" && failure.message === "roomStatusOpenFailed" ? failure.retry : undefined
+  const ownerFailure = typeof failure === "object" ? failure : undefined
   const room = detail?.room
+  const hasPendingApproval = detail?.memberStatus.some(member => member.state === "awaiting_approval")
+  const currentApproval = approval && detail?.memberStatus.some(member => approvalKey(member) === approval.key) ? approval : undefined
+  React.useLayoutEffect(() => {
+    if (!approval || currentApproval) return
+    const stale = approvalRequest.current
+    stale?.abort()
+    approvalRequest.current = null
+    if (pending.current === stale) pending.current = null
+    setApproval(undefined)
+  }, [approval, currentApproval])
   React.useLayoutEffect(() => {
     if (room?.archived && archivedSendRejected) restoreButton.current?.focus()
     else if (room && !room.archived && focusRestoredRoom.current) {
@@ -267,7 +282,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     if (action.action === "restore") {
       focusRestoredRoom.current = true
       setArchivedSendRejected(false)
-      setInspector(false)
+      setInspector(undefined)
     }
     edit(false); reload(); updateRoom(updated, action.action)
   })
@@ -278,10 +293,23 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     edit(false); reload(); updateRoom({ id, archived: true }, "send-rejected")
   }
   const restore = () => mutate({ action: "restore", roomId: id })
-  const openTask = (sessionId: string) => void run("open-task", async signal => {
-    try { await open(sessionId, signal); signal.throwIfAborted() }
-    catch { return "roomStatusOpenFailed" }
-  })
+  async function openTask(key: string, sessionId: string) {
+    if (pending.current || !detail?.memberStatus.some(member => approvalKey(member) === key)) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)])
+    pending.current = approvalRequest.current = controller
+    setApproval({ key, phase: "opening" })
+    try {
+      await open(sessionId, signal)
+      signal.throwIfAborted()
+      if (!controller.signal.aborted) setApproval(undefined)
+    } catch {
+      if (!controller.signal.aborted) setApproval({ key, phase: "failed" })
+    } finally {
+      if (pending.current === controller) pending.current = null
+      if (approvalRequest.current === controller) approvalRequest.current = null
+    }
+  }
   return h(RoomEscapeContext.Provider, { value: roomEscape },
     h("article", { className: "bureau-room-thread", "aria-label": room?.title },
       h("header", { className: "bureau-room-thread-header" },
@@ -300,8 +328,11 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
             { ref: renameButton, ghost: true, className: "bureau-room-rename-trigger", disabled: busy,
               "aria-label": t("roomRename", labels), title: t("roomRename", labels),
               onClick: () => { setTitle(room.title); setRenamed(false); edit(true) } }))),
-        detail && button(t("roomDetails"), { ref: inspectorToggle, className: "bureau-room-inspector-toggle",
-          "aria-expanded": showInspector, "aria-controls": inspectorId, onClick: () => setInspector(value => !value) })),
+         hasPendingApproval && button(h(React.Fragment, null, h(MemberStatusIcon, { state: "awaiting_approval" }), t("roomStatus_awaiting_approval")),
+           { ref: approvalToggle, className: "bureau-room-approval-toggle", "aria-expanded": inspector === "approval",
+             "aria-controls": inspectorId, onClick: () => inspector === "approval" ? closeInspector() : setInspector("approval") }),
+         detail && button(t("roomDetails"), { ref: inspectorToggle, className: "bureau-room-inspector-toggle",
+           "aria-expanded": showInspector, "aria-controls": inspectorId, onClick: () => showInspector ? closeInspector() : setInspector("details") })),
       room && h("div", { className: "bureau-room-thread-meta" },
         h("span", { title: room.workspacePath, className: "bureau-room-meta-workspace" },
           h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.3,
@@ -323,7 +354,9 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
          failure === "restore" && h("span", { role: "alert" }, t("failed"))),
        detail && h(RoomMessages, { detail, labels, t, language, activity, visible: showThread, memory, directory, onArchived })),
     detail && h(RoomInspector, { id: inspectorId, detail, labels, t, language,
-       shown: showInspector, dismiss: closeInspector, busy: busy || editing, archivePending: operation === "archive",
+        shown: showInspector, focusParticipants: inspector === "approval", dismiss: closeInspector, busy: busy || editing, archivePending: operation === "archive",
        mutationFailed: failure === "archive" || failure === "restore",
-       archive: () => mutate({ action: "archive", roomId: id }), restore, openTask, openingTask: operation === "open-task", taskOpenFailure }))
+        archive: () => mutate({ action: "archive", roomId: id }), restore, openTask,
+        openingApproval: currentApproval?.phase === "opening" ? currentApproval.key : undefined,
+        failedApproval: currentApproval?.phase === "failed" ? currentApproval.key : undefined }))
 }

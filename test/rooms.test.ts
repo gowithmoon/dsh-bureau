@@ -442,8 +442,8 @@ it("returns a successful HTTP send before delivery finishes and exposes a later 
 
 it("shows only the participant summary on the owner Web API and marks rooms waiting for approval", async () => {
   let waiting = true
-  const status = { running: true, startedAt: 1000, activeTool: { name: "bash", arguments: "secret argument" },
-    lastOutput: { text: "secret output" }, pendingApproval: { toolName: "bash", askedAt: 1500, arguments: "secret approval" } }
+  const status = { running: true, startedAt: 1000, activeTool: { name: "bash", arguments: "secret argument", argumentsTruncated: false, runningMs: 500 },
+    lastOutput: { text: "secret output", truncated: false, at: 1400 }, pendingApproval: { toolName: "bash", askedAt: 1500, arguments: "secret approval" } }
   const bureau = fixture(undefined, undefined, undefined, async id => id === "task-a"
     ? { ...status, pendingApproval: waiting ? status.pendingApproval : undefined } : { running: false }).open()
   const rooms = await bureau.rooms()
@@ -459,7 +459,7 @@ it("shows only the participant summary on the owner Web API and marks rooms wait
     return response.json()
   }
   expect((await read(`?id=${room.id}`)).memberStatus).toEqual([
-    { employeeId: lin!.id, state: "awaiting_approval", sessionId: "task-a", queuedWakes: 0, startedAt: 1000, pendingApprovalToolName: "bash", disabled: false },
+    { employeeId: lin!.id, state: "awaiting_approval", sessionId: "task-a", queuedWakes: 0, startedAt: 1000, pendingApprovalToolName: "bash", pendingApprovalAskedAt: 1500, disabled: false },
     { employeeId: sam!.id, state: "not_started", queuedWakes: 0, disabled: false },
   ])
   expect((await read()).map(({ id, hasPendingApproval, memberStatus }: Record<string, unknown>) => [id, hasPendingApproval, memberStatus]))

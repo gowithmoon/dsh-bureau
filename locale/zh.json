@@ -93,6 +93,7 @@
     "roomStatusWorkingTime": "· {elapsed}",
     "roomStatusQueueCount": "排队：{count}",
     "roomStatusOpenTask": "打开{name}在{room}中的任务会话",
+    "roomStatusOpenSession": "打开会话",
     "roomStatusOpenFailed": "无法打开任务会话。",
     "progressEmpty": "还没有{progress}。",
     "progressTab": "任务{progress}",

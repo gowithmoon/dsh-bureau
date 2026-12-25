@@ -119,7 +119,7 @@ export const roomWorkbenchStyles = `
 .bureau-room-mention-meta { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxs-12); }
 .bureau-rooms .bureau-room-mentions :is(button:hover, li[aria-selected=true] button) { background: var(--dsw-alias-interactive-bg-hover); }
 .bureau-rooms .bureau-room-inspector-toggle { margin-inline-start: auto; flex: none; }
-.bureau-workbench .bureau-rooms :is(.bureau-room-back, .bureau-room-inspector-toggle), .bureau-room-inspector-header { display: none; }
+.bureau-workbench .bureau-rooms :is(.bureau-room-back, .bureau-room-inspector-toggle, .bureau-room-approval-toggle), .bureau-room-inspector-header { display: none; }
 .bureau-room-inspector { overflow: auto; border-inline-start: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); }
 .bureau-room-inspector-panel { padding: 16px 20px; flex: none; overflow-wrap: anywhere; }
 .bureau-room-inspector-panel + .bureau-room-inspector-panel { border-top: 1px solid var(--dsw-alias-border-l1); }
@@ -164,10 +164,13 @@ export const roomWorkbenchStyles = `
 .bureau-room-person-status svg { margin-block-start: 1px; }
 .bureau-room-person-elapsed { margin-inline-start: .25em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bureau-workbench .bureau-rooms button.bureau-room-person-status {
-  border: 0; border-radius: var(--dsw-radius-xs); background: none; padding: 0; text-align: start;
-  color: var(--dsw-alias-link); cursor: pointer; text-decoration: underline;
+  border: 0; border-radius: var(--dsw-radius-xs); background: none; min-height: 32px; padding: 4px 0; text-align: start;
+  flex-wrap: wrap; align-items: center; color: var(--dsw-alias-link); cursor: pointer;
 }
-.bureau-room-person-status:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+.bureau-room-person-action { text-decoration: underline; }
+.bureau-room-person-feedback { margin: 4px 0 0; font: var(--dsw-font-xxs-12); }
+.bureau-room-person-feedback[role=alert] { color: var(--dsw-alias-state-error-primary); }
+.bureau-room-person-status:focus-visible, .bureau-room-people li:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
 .bureau-room-person-status[aria-disabled=true] { opacity: .55; cursor: default; }
 .bureau-room-avatar {
   display: grid;
@@ -209,6 +212,9 @@ export const roomWorkbenchStyles = `
   .bureau-rooms[data-bureau-room-thread=true] .bureau-room-sidebar,
   .bureau-rooms[data-bureau-room-thread=false] :is(.bureau-room-thread, .bureau-room-inspector) { display: none; }
   .bureau-workbench .bureau-rooms .bureau-room-back { display: inline-flex; }
+  .bureau-workbench .bureau-rooms .bureau-room-approval-toggle { display: inline-flex; align-items: center; gap: 4px; }
+  .bureau-workbench .bureau-rooms :is(.bureau-room-approval-toggle, button.bureau-room-person-status) { min-height: 44px; }
+  .bureau-room-approval-toggle svg { color: var(--dsw-alias-state-warn-primary); }
   .bureau-room-thread-header { padding: 10px 12px 4px; }
   :is(.bureau-room-thread-meta, .bureau-room-readonly, .bureau-room-timeline, .bureau-room-warnings, .bureau-room-compose) { padding-inline: 12px; }
   .bureau-room-mentions { inset-inline: 12px; }
