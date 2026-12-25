@@ -7,7 +7,7 @@ import type { createDirectory } from "./directory.js"
 import { decodeDepartment, decodeEmployee } from "./directory-validation.js"
 import type { openRoomMessages } from "./room-messages.js"
 import { serialQueue, StorageError } from "./storage.js"
-import type { WakeWarning } from "../shared/rooms.js"
+import type { StopMemberResult, StopRoomResult, WakeWarning } from "../shared/rooms.js"
 import { planRoomWakes, summarizeProgress, type RoomWakeTarget } from "../shared/room-rules.js"
 import { memberHistory } from "./member-history.js"
 import type { TaskStatus } from "./task-status.js"
@@ -51,7 +51,8 @@ export type RoomWake = {
 }
 export type { WakeWarning } from "../shared/rooms.js"
 export const maxStopReasonChars = 500
-export type StopMemberResult = "stopped" | "nothing_to_stop" | "unavailable"
+export type { StopMemberResult } from "../shared/rooms.js"
+export interface TaskStopOutcome { stopped: boolean; unavailable?: boolean; active?: boolean }
 interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
 interface RoomSession { roomId: string; employeeId: string; sessionId: string; initialSessionId?: string }
 interface FormerParticipation { roomId: string; employeeId: string; sessionId: string | null }
@@ -113,8 +114,11 @@ interface Dependencies {
   onTaskRemoved?(sessionId: string): void
   onSessionRolesChange?(): void
   taskStatus?(sessionId: string, diagnostics?: boolean): Promise<TaskStatus> | undefined
+  taskHasWork?(task: { sessionId: string; workspacePath: string }): Promise<boolean>
   wasWakeHandedOff?(wakeId: string, sessionId: string): boolean | Promise<boolean>
-  stopTask?(task: { sessionId: string; workspacePath: string }): Promise<StopMemberResult>
+  stopTask?(task: { sessionId: string; workspacePath: string }): Promise<TaskStopOutcome>
+  stopCoordinator?(sessionId: string): StopRoomResult["coordinator"]
+  roomStopText?(): string
   memberStopText?(): Promise<(name: string, reason: string) => string>
 }
 
@@ -254,12 +258,10 @@ export function createRooms(deps: Dependencies) {
   async function projectMemberStatus({ roomId, participants }: ReturnType<typeof memberStatusSnapshot>, diagnostics = true): Promise<RoomMemberStatus> {
     const members = await Promise.all(participants.map(async ({ id, name, disabled, binding: candidate, wakes }): Promise<MemberStatus> => {
       const binding = candidate && !await otherRole(candidate.sessionId) ? candidate : undefined
-      const [status, delivered] = await Promise.all([
+      const [status, queuedWakes] = await Promise.all([
         binding && deps.taskStatus?.(binding.sessionId, diagnostics),
-        Promise.all(wakes.map(async wake =>
-          wake.claimed !== 0 && wake.sessionId !== null && await deps.wasWakeHandedOff?.(wake.id, wake.sessionId))),
+        undelivered(wakes),
       ])
-      const queuedWakes = delivered.filter(result => !result).length
       const state = !binding ? "not_started" : status?.running
         ? status.pendingApproval ? "awaiting_approval" : "working"
         : queuedWakes > 0 ? "queued" : "idle"
@@ -337,22 +339,27 @@ export function createRooms(deps: Dependencies) {
   function cancelWake(roomId: string, target: string) {
     if (deps.messages.wakes.cancel(roomId, target)) deps.onChange?.(roomId)
   }
+  async function undelivered(wakes: ReturnType<typeof deps.messages.wakes.forTarget>) {
+    const received = await Promise.all(wakes.map(async wake =>
+      wake.claimed !== 0 && wake.sessionId !== null && await deps.wasWakeHandedOff?.(wake.id, wake.sessionId)))
+    return received.filter(value => !value).length
+  }
+  async function revokeWakes(roomId: string, target: string) {
+    const wakes = deps.messages.wakes.forTarget(roomId, target)
+    const revoked = (await undelivered(wakes)) > 0
+    if (wakes.length) cancelWake(roomId, target)
+    return revoked
+  }
   // Call under membership: wake handoff, rebinding and newly assigned work
   // must not cross this cancellation boundary. Leave logging to the caller.
-  async function stopMemberWork(room: Room, employeeId: string): Promise<StopMemberResult> {
-    const wakes = deps.messages.wakes.forTarget(room.id, employeeId)
-    const delivered = await Promise.all(wakes.map(async wake =>
-      wake.claimed !== 0 && wake.sessionId !== null && await deps.wasWakeHandedOff?.(wake.id, wake.sessionId)))
-    const revoked = delivered.some(received => !received)
-    if (wakes.length) cancelWake(room.id, employeeId)
+  async function stopMemberWork(room: Room, employeeId: string, revoked: boolean) {
     const candidate = taskRecords().find(row => row.roomId === room.id && row.employeeId === employeeId)
     const binding = await verifiedTask(candidate)
-    if (candidate && !binding) return "unavailable"
-    const result = binding && await deps.stopTask?.(binding)
-    if (result === "unavailable") return result
-    if (!revoked && result !== "stopped") return "nothing_to_stop"
-    if (binding) stoppedTasks.add(binding.sessionId)
-    return "stopped"
+    const outcome = candidate && !binding ? { stopped: false, unavailable: true } : binding && await deps.stopTask?.(binding)
+    const stopped = revoked || outcome?.stopped === true
+    const result: StopMemberResult = outcome?.unavailable ? "unavailable" : stopped ? "stopped" : "nothing_to_stop"
+    if (binding && result === "stopped") stoppedTasks.add(binding.sessionId)
+    return { result, stopped, active: stopped || outcome?.active === true }
   }
   const prepareWake = <T>(roomId: string, target: string, handoff: () => T) => membership(async () => {
     if (!dispatchAllowed(roomId, target === "coordinator" ? undefined : target)) {
@@ -540,13 +547,36 @@ export function createRooms(deps: Dependencies) {
       const employee = employees.get(employeeId)
       if (!room.participantIds.includes(employeeId) || employee?.id !== employeeId) throw new RoomError("invalid_input")
       const format = await deps.memberStopText?.()
-      const result = await stopMemberWork(room, employeeId)
+      const { result } = await stopMemberWork(room, employeeId, await revokeWakes(room.id, employeeId))
       if (result === "stopped") {
         deps.messages.append(roomId, { kind: "system", senderKind: "system", mentions: [],
           content: format?.(employee.name, trimmed) ?? `秘书长停止了 ${employee.name}：${trimmed}` })
         deps.onChange?.(roomId)
       }
       return { roomId, employeeId, result }
+    }),
+    stopRoom: (roomId: unknown): Promise<StopRoomResult> => membership(async () => {
+      const room = find(roomId)
+      const revoked = new Set<string>()
+      for (const { target } of deps.messages.wakes.forRoom(room.id))
+        if (await revokeWakes(room.id, target)) revoked.add(target)
+      let stopped = revoked.size > 0
+      let active = stopped
+      const members: StopRoomResult["members"] = []
+      for (const employeeId of room.participantIds) {
+        const outcome = await stopMemberWork(room, employeeId, revoked.has(employeeId))
+        stopped ||= outcome.stopped
+        active ||= outcome.active
+        members.push({ employeeId, result: outcome.result })
+      }
+      const coordinator = active ? deps.stopCoordinator?.(room.ownerSessionId) ?? "unavailable" : "idle"
+      stopped ||= coordinator === "stopped"
+      if (stopped) {
+        deps.messages.append(room.id, { kind: "system", senderKind: "system", mentions: [],
+          content: deps.roomStopText?.() ?? "用户停止了全部工作" })
+        deps.onChange?.(room.id)
+      }
+      return { stopped, members, coordinator, coordinatorWoken: false }
     }),
     // Owner-gated host routes may reuse the projection without a coordinator caller.
     readMemberStatus: (roomId: unknown, employeeId?: unknown, diagnostics = true) =>
@@ -655,11 +685,17 @@ export function createRooms(deps: Dependencies) {
     },
     details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId), true)),
     async detailsWithMemberStatus(roomId: unknown) {
-      const { detail, snapshot } = await membership(async () => {
+      const { detail, snapshot, coordinatorWakes } = await membership(async () => {
         const room = find(roomId)
-        return { detail: details(room, true), snapshot: memberStatusSnapshot(room) }
+        return { detail: details(room, true), snapshot: memberStatusSnapshot(room),
+          coordinatorWakes: deps.messages.wakes.forTarget(room.id, "coordinator") }
       })
-      return { detail, status: await projectMemberStatus(snapshot, false) }
+      const status = await projectMemberStatus(snapshot, false)
+      const stoppable = status.members.some(member => member.queuedWakes > 0) ||
+        (await undelivered(coordinatorWakes)) > 0 ||
+        (await Promise.all(status.members.map(({ sessionId, state }) => sessionId && deps.taskHasWork
+          ? deps.taskHasWork({ sessionId, workspacePath: detail.room.workspacePath }) : state === "working" || state === "awaiting_approval"))).some(Boolean)
+      return { detail, status, stoppable }
     },
     sessionProgress: (sessionId: string): Promise<SessionProgress> => membership(async () => {
       if (await deps.isCoordinator(sessionId)) {

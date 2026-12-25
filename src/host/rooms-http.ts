@@ -24,12 +24,12 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
           return send(200, await rooms.readMessages(id, { beforeSeq: number("beforeSeq"), afterSeq: number("afterSeq"), limit: number("limit") }))
         }
         if (id === null) return send(200, await rooms.listWithPendingApproval({ includeArchived: query.get("includeArchived") === "true" }))
-        const { detail, status: { members } } = await rooms.detailsWithMemberStatus(id)
+        const { detail, status: { members }, stoppable } = await rooms.detailsWithMemberStatus(id)
         const memberStatus = members.map(({ employeeId, sessionId, disabled, state, queuedWakes, stopped, turn, pendingApproval }): RoomMemberSummary => ({
           employeeId, sessionId, disabled, state, queuedWakes, stopped, startedAt: turn?.startedAt, pendingApprovalToolName: pendingApproval?.toolName,
           pendingApprovalAskedAt: pendingApproval?.askedAt,
         }))
-        return send(200, { ...detail, memberStatus } satisfies WebRoomDetails)
+        return send(200, { ...detail, memberStatus, stoppable } satisfies WebRoomDetails)
       }
       if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return send(405, { code: "invalid_input" }) }
       if (req.headers["x-bureau-request"] !== "1" || req.headers["sec-fetch-site"] === "cross-site") return send(403, { code: "forbidden" })
@@ -39,6 +39,7 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
       if (body?.action === "send") return send(201, await rooms.queueUserMessage(body.roomId, { content: body.content, mentions: body.mentions }))
       if (body?.action === "archive") return send(200, await rooms.archive(body.roomId))
       if (body?.action === "restore") return send(200, await rooms.restore(body.roomId))
+      if (body?.action === "stop") return send(200, await rooms.stopRoom(body.roomId))
       if (body?.action !== "rename") return send(400, { code: "invalid_input" })
       return send(200, await rooms.rename(body.roomId, body.title))
     } catch (error) {

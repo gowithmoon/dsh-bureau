@@ -102,7 +102,15 @@ export function apply(ctx: HostContext): void {
       isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
       wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
       taskStatus: (id, diagnostics) => task?.status(id, diagnostics),
-      stopTask: binding => task?.stop(binding) ?? Promise.resolve("unavailable"),
+      taskHasWork: binding => task?.hasWork(binding) ?? Promise.resolve(false),
+      stopTask: binding => task?.stop(binding) ?? Promise.resolve({ stopped: false, unavailable: true }),
+      stopCoordinator: id => task?.stopCoordinator(id) ?? "unavailable",
+      roomStopText() {
+        const zh = "用户停止了全部工作"
+        const en = "The user stopped all work"
+        const locale = language()
+        return locale === "zh" ? zh : locale === "en" ? en : `${zh} / ${en}`
+      },
       async memberStopText() {
         const { coordinator } = await labels.read()
         const locale = language()
