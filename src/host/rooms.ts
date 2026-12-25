@@ -46,7 +46,7 @@ function integer(value: unknown, fallback: number, min: number, max: number) {
 }
 interface MessageInput { content?: unknown; mentions?: unknown; kind?: unknown }
 export type RoomWake = {
-  room: Room; target: string; reason: RoomWakeTarget["reason"] | "error" | "silent"
+  room: Room; target: string; reason: RoomWakeTarget["reason"] | "error" | "silent" | "stopped"
   author: Pick<RoomMessage, "senderKind" | "senderName">
 }
 export type { WakeWarning } from "../shared/rooms.js"
@@ -323,9 +323,10 @@ export function createRooms(deps: Dependencies) {
     if (!await prepareWake(request.room.id, request.target, () => true)) return "skipped"
     let result
     try { result = await deps.wake?.(request) } catch { result = "wake_failed" as const }
-    if (result && result !== "skipped" && await canDispatch(request.room.id, request.target === "coordinator" ? undefined : request.target)) {
-      if (deps.messages.wakes.warn(request.room.id, request.target, result)) deps.onChange?.(request.room.id)
-    }
+    const warning = result
+    if (warning && warning !== "skipped") await prepareWake(request.room.id, request.target, () => {
+      if (deps.messages.wakes.warn(request.room.id, request.target, warning)) deps.onChange?.(request.room.id)
+    })
     return result
   }
   function dispatchAllowed(roomId: string, employeeId?: string) {
@@ -345,10 +346,19 @@ export function createRooms(deps: Dependencies) {
     return received.filter(value => !value).length
   }
   async function revokeWakes(roomId: string, target: string) {
-    const wakes = deps.messages.wakes.forTarget(roomId, target)
+    const wakes = workWakes(roomId, target)
     const revoked = (await undelivered(wakes)) > 0
-    if (wakes.length) cancelWake(roomId, target)
+    if (wakes.length) {
+      if (target === "coordinator") cancelRegularWakes(roomId, target)
+      else cancelWake(roomId, target)
+    }
     return revoked
+  }
+  function workWakes(roomId: string, target: string) {
+    return deps.messages.wakes.forTarget(roomId, target).filter(wake => wake.reason !== "stopped")
+  }
+  function cancelRegularWakes(roomId: string, target: string) {
+    if (deps.messages.wakes.cancelRegular(roomId, target)) deps.onChange?.(roomId)
   }
   // Call under membership: wake handoff, rebinding and newly assigned work
   // must not cross this cancellation boundary. Leave logging to the caller.
@@ -362,6 +372,10 @@ export function createRooms(deps: Dependencies) {
     return { result, stopped, active: stopped || outcome?.active === true }
   }
   const prepareWake = <T>(roomId: string, target: string, handoff: () => T) => membership(async () => {
+    if (target === "coordinator" && table.get(roomId)?.archived) {
+      cancelRegularWakes(roomId, target)
+      if (deps.messages.wakes.hasStopped(roomId, target)) return handoff()
+    }
     if (!dispatchAllowed(roomId, target === "coordinator" ? undefined : target)) {
       cancelWake(roomId, target)
       return
@@ -478,7 +492,7 @@ export function createRooms(deps: Dependencies) {
       if (!batch) return
       const room = table.get(roomId)
       if (!room) { cancelWake(roomId, target); return }
-      await deliver({ room, target, reason: batch.reason,
+      await deliver({ room, target, reason: batch.hasStopped ? "stopped" : batch.reason,
         author: { senderKind: batch.senderKind, senderName: batch.senderName ?? undefined } })
     },
     async taskSession(sessionId: string) {
@@ -512,6 +526,7 @@ export function createRooms(deps: Dependencies) {
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
     canDispatch,
+    canDispatchWake: (roomId: string, target: string) => prepareWake(roomId, target, () => true),
     cancelWake,
     // Keep the synchronous native handoff inside the archive state check.
     dispatchWake: prepareWake<"deferred" | "retry" | "sent" | WakeWarning>,
@@ -557,6 +572,7 @@ export function createRooms(deps: Dependencies) {
     }),
     stopRoom: (roomId: unknown): Promise<StopRoomResult> => membership(async () => {
       const room = find(roomId)
+      const alreadyNotified = deps.messages.wakes.hasStopped(room.id, "coordinator")
       const revoked = new Set<string>()
       for (const { target } of deps.messages.wakes.forRoom(room.id))
         if (await revokeWakes(room.id, target)) revoked.add(target)
@@ -571,13 +587,16 @@ export function createRooms(deps: Dependencies) {
       }
       const coordinator = active ? deps.stopCoordinator?.(room.ownerSessionId) ?? "unavailable" : "idle"
       stopped ||= coordinator === "stopped"
+      const request: RoomWake | undefined = stopped && !alreadyNotified && deps.wake && records().some(other =>
+        other.ownerSessionId === room.ownerSessionId && other.id !== room.id && !other.archived)
+        ? { room, target: "coordinator", reason: "stopped", author: { senderKind: "system" } } : undefined
       if (stopped) {
         deps.messages.append(room.id, { kind: "system", senderKind: "system", mentions: [],
-          content: deps.roomStopText?.() ?? "用户停止了全部工作" })
+          content: deps.roomStopText?.() ?? "用户停止了全部工作" }, request ? [request] : [])
         deps.onChange?.(room.id)
       }
-      return { stopped, members, coordinator, coordinatorWoken: false }
-    }),
+      return { stopped, members, coordinator, request }
+    }).then(async ({ request, ...result }) => ({ ...result, coordinatorWoken: !!request && await deliver(request) === undefined })),
     // Owner-gated host routes may reuse the projection without a coordinator caller.
     readMemberStatus: (roomId: unknown, employeeId?: unknown, diagnostics = true) =>
       membership(async () => memberStatusSnapshot(find(roomId), employeeId)).then(snapshot => projectMemberStatus(snapshot, diagnostics)),
@@ -688,7 +707,7 @@ export function createRooms(deps: Dependencies) {
       const { detail, snapshot, coordinatorWakes } = await membership(async () => {
         const room = find(roomId)
         return { detail: details(room, true), snapshot: memberStatusSnapshot(room),
-          coordinatorWakes: deps.messages.wakes.forTarget(room.id, "coordinator") }
+          coordinatorWakes: workWakes(room.id, "coordinator") }
       })
       const status = await projectMemberStatus(snapshot, false)
       const stoppable = status.members.some(member => member.queuedWakes > 0) ||
