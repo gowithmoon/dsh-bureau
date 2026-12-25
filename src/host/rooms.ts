@@ -50,6 +50,8 @@ export type RoomWake = {
   author: Pick<RoomMessage, "senderKind" | "senderName">
 }
 export type { WakeWarning } from "../shared/rooms.js"
+export const maxStopReasonChars = 500
+export type StopMemberResult = "stopped" | "nothing_to_stop" | "unavailable"
 interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
 interface RoomSession { roomId: string; employeeId: string; sessionId: string; initialSessionId?: string }
 interface FormerParticipation { roomId: string; employeeId: string; sessionId: string | null }
@@ -112,6 +114,8 @@ interface Dependencies {
   onSessionRolesChange?(): void
   taskStatus?(sessionId: string, diagnostics?: boolean): Promise<TaskStatus> | undefined
   wasWakeHandedOff?(wakeId: string, sessionId: string): boolean | Promise<boolean>
+  stopTask?(task: { sessionId: string; workspacePath: string }): Promise<StopMemberResult>
+  memberStopText?(): Promise<(name: string, reason: string) => string>
 }
 
 export function createRooms(deps: Dependencies) {
@@ -119,6 +123,9 @@ export function createRooms(deps: Dependencies) {
   const employees = deps.storage.table("employees", decodeEmployee)
   const departments = deps.storage.table("departments", decodeDepartment)
   const run = serialQueue()
+  // UI confirmation for a successful stop which may not end a native turn.
+  // Real turn outcomes remain owned by the native event projection.
+  const stoppedTasks = new Set<string>()
   function records() {
     return table.entries().map(([key, room]) => {
       if (key !== room.id) throw new StorageError("storage_invalid")
@@ -190,6 +197,7 @@ export function createRooms(deps: Dependencies) {
     return taskSnapshot(sessions.entries().find(([, binding]) => binding.sessionId === sessionId)?.[1])
   }
   async function dropTask(binding: RoomSession) {
+    stoppedTasks.delete(binding.sessionId)
     await memberHistory(deps.storage).put(binding.sessionId, true)
     await cursors.delete(cursorKey(binding.roomId, bindingKey(binding)))
     await sessions.delete(bindingKey(binding))
@@ -257,6 +265,7 @@ export function createRooms(deps: Dependencies) {
         : queuedWakes > 0 ? "queued" : "idle"
       return { employeeId: id, name, disabled,
         state, queuedWakes, ...(binding && { sessionId: binding.sessionId }),
+        ...(state === "idle" && binding && (status?.stopped || stoppedTasks.has(binding.sessionId)) && { stopped: true as const }),
         ...(status?.running && status.startedAt !== undefined && { turn: { startedAt: status.startedAt, runningMs: Math.max(0, Date.now() - status.startedAt) } }),
         ...(status?.running && status.pendingApproval && { pendingApproval: status.pendingApproval }),
         background: status?.background ?? { jobs: [], subagents: [] },
@@ -327,6 +336,23 @@ export function createRooms(deps: Dependencies) {
   const canDispatch = (roomId: string, employeeId?: string) => membership(async () => dispatchAllowed(roomId, employeeId))
   function cancelWake(roomId: string, target: string) {
     if (deps.messages.wakes.cancel(roomId, target)) deps.onChange?.(roomId)
+  }
+  // Call under membership: wake handoff, rebinding and newly assigned work
+  // must not cross this cancellation boundary. Leave logging to the caller.
+  async function stopMemberWork(room: Room, employeeId: string): Promise<StopMemberResult> {
+    const wakes = deps.messages.wakes.forTarget(room.id, employeeId)
+    const delivered = await Promise.all(wakes.map(async wake =>
+      wake.claimed !== 0 && wake.sessionId !== null && await deps.wasWakeHandedOff?.(wake.id, wake.sessionId)))
+    const revoked = delivered.some(received => !received)
+    if (wakes.length) cancelWake(room.id, employeeId)
+    const candidate = taskRecords().find(row => row.roomId === room.id && row.employeeId === employeeId)
+    const binding = await verifiedTask(candidate)
+    if (candidate && !binding) return "unavailable"
+    const result = binding && await deps.stopTask?.(binding)
+    if (result === "unavailable") return result
+    if (!revoked && result !== "stopped") return "nothing_to_stop"
+    if (binding) stoppedTasks.add(binding.sessionId)
+    return "stopped"
   }
   const prepareWake = <T>(roomId: string, target: string, handoff: () => T) => membership(async () => {
     if (!dispatchAllowed(roomId, target === "coordinator" ? undefined : target)) {
@@ -403,9 +429,12 @@ export function createRooms(deps: Dependencies) {
     clearWakeWarning(roomId: string, target: string) {
       if (deps.messages.wakes.clearWarning(roomId, target)) deps.onChange?.(roomId)
     },
-    notifyTaskError: (roomId: string, employeeId: string, reason: "session_unavailable") =>
-      membership(async () => saveTaskError(roomId, employeeId, reason)).then(result => result && scheduleDelivery(result)),
+    notifyTaskError: (roomId: string, employeeId: string, reason: "session_unavailable", wakeId: string) =>
+      membership(async () => {
+        if (deps.messages.wakes.next(roomId, employeeId)?.id === wakeId) return saveTaskError(roomId, employeeId, reason)
+      }).then(result => result && scheduleDelivery(result)),
     taskSignal: deps.messages.taskSignal,
+    taskStarted: (sessionId: string) => { stoppedTasks.delete(sessionId) },
     taskWakeOrigins: deps.messages.taskWakeOrigins,
     notifyTaskSilence: (sessionId: string, roomId: string, employeeId: string, describe: (name: string) => string) => membership(async () => {
       if (!dispatchAllowed(roomId, employeeId)) return
@@ -504,6 +533,21 @@ export function createRooms(deps: Dependencies) {
       })
       return projectMemberStatus(snapshot)
     },
+    stopMember: (sessionId: unknown, roomId: unknown, employeeId: unknown, reason: unknown) => membership(async () => {
+      const trimmed = typeof reason === "string" ? reason.trim() : ""
+      if (!isId(roomId) || !isId(employeeId) || !trimmed || [...trimmed].length > maxStopReasonChars) throw new RoomError("invalid_input")
+      const room = await ownedRoom(sessionId, roomId)
+      const employee = employees.get(employeeId)
+      if (!room.participantIds.includes(employeeId) || employee?.id !== employeeId) throw new RoomError("invalid_input")
+      const format = await deps.memberStopText?.()
+      const result = await stopMemberWork(room, employeeId)
+      if (result === "stopped") {
+        deps.messages.append(roomId, { kind: "system", senderKind: "system", mentions: [],
+          content: format?.(employee.name, trimmed) ?? `秘书长停止了 ${employee.name}：${trimmed}` })
+        deps.onChange?.(roomId)
+      }
+      return { roomId, employeeId, result }
+    }),
     // Owner-gated host routes may reuse the projection without a coordinator caller.
     readMemberStatus: (roomId: unknown, employeeId?: unknown, diagnostics = true) =>
       membership(async () => memberStatusSnapshot(find(roomId), employeeId)).then(snapshot => projectMemberStatus(snapshot, diagnostics)),
@@ -524,6 +568,7 @@ export function createRooms(deps: Dependencies) {
         const key = bindingKey(existing)
         await memberHistory(deps.storage).put(existing.sessionId, true)
         await sessions.put(key, { roomId, employeeId, sessionId, initialSessionId: key })
+        stoppedTasks.delete(existing.sessionId)
         deps.messages.taskWakeOrigins.forgetSession(existing.sessionId)
         deps.onTaskRemoved?.(existing.sessionId)
       } else {

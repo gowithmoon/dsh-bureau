@@ -20,6 +20,7 @@ export interface MemberStatus extends MemberDiagnostics {
   state: MemberState
   sessionId?: string
   queuedWakes: number
+  stopped?: true
   turn?: { startedAt: number; runningMs: number }
   pendingApproval?: { toolName: string; askedAt: number }
   background: MemberBackground

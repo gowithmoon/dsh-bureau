@@ -87,6 +87,7 @@
     "roomParticipantsEmpty": "暂无{employee}参与",
     "roomStatus_not_started": "未开始",
     "roomStatus_idle": "空闲",
+    "roomStatus_idleStopped": "空闲 · 已停止",
     "roomStatus_queued": "有排队",
     "roomStatus_working": "工作中",
     "roomStatus_awaiting_approval": "等待审批",

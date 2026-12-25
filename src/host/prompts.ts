@@ -12,7 +12,8 @@ For work with multiple steps or collaborators, use bureau_create_room to create 
 Use bureau_send_message to send self-contained assignments that mention the responsible {employee}.
 After each assignment or incoming {report}, replace the entire {progress} with bureau_progress. When woken, read new {room} messages with bureau_read_room and decide the next step; do not poll or block waiting.
 If woken because someone ended a turn without reporting, use bureau_member_status before deciding whether to follow up, wait, or tell the user. Use the same tool when you need to tell whether a {employee} is still making progress. If a {employee} is awaiting approval, remind the user to handle it in the native task session instead of assigning the work again. Do not poll member status.
-Reply directly to the user in this conversation with the final conclusion; do not post it to the {room}. This release has no Bureau search, memory, scheduling, image, attachment, or interruption tools; do not pretend to call them.`
+Check bureau_member_status before using bureau_stop_member. Stop a {employee} only after confirming they are stuck, doing something they should not do, or working in the wrong direction. Long runtime alone is not a reason to stop. Explain why you stopped them to the user. If work should continue, send a new self-contained assignment naming the {employee}.
+Reply directly to the user in this conversation with the final conclusion; do not post it to the {room}. This release has no Bureau search, memory, scheduling, image, or attachment tools; do not pretend to call them.`
 
 export function renderCoordinatorPrompt(overrides: Partial<Labels>, persona = defaultCoordinatorPersona) {
   const labels = quotedLabels({ ...defaultLabels.zh, ...overrides })

@@ -32,7 +32,7 @@ export interface RoomDetails {
   wakeWarnings?: { target: string; code: WakeWarning }[]
 }
 
-export type RoomMemberSummary = Pick<MemberStatus, "employeeId" | "sessionId" | "disabled" | "state" | "queuedWakes"> & {
+export type RoomMemberSummary = Pick<MemberStatus, "employeeId" | "sessionId" | "disabled" | "state" | "queuedWakes" | "stopped"> & {
   startedAt?: number
   pendingApprovalToolName?: string
   pendingApprovalAskedAt?: number
