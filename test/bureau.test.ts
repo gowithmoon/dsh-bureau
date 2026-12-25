@@ -53,6 +53,23 @@ async function boot(run: (bureau: ReturnType<typeof createBureau>, tables: Map<s
   }
 }
 
+test("Bureau saves one coordinator persona for the next prompt and can restore it after reopening", async () => {
+  await boot(async (bureau, _tables, _home, restart) => {
+    const persona = await bureau.coordinatorPersona()
+    const initial = await persona.read()
+    expect(initial.isDefault).toBe(true)
+    const defaultPrompt = await persona.renderPrompt()
+    const text = "Lead with a plan for {employee}."
+    await expect(persona.save(text)).resolves.toEqual({ text, isDefault: false, defaultText: initial.defaultText })
+    await expect(persona.renderPrompt()).resolves.toContain('Lead with a plan for "Colleague".')
+
+    const reopened = await (await restart()).coordinatorPersona()
+    await expect(reopened.read()).resolves.toMatchObject({ text, isDefault: false })
+    await expect(reopened.reset()).resolves.toEqual(initial)
+    await expect(reopened.renderPrompt()).resolves.toBe(defaultPrompt)
+  }, tables => { tables.set("state", new Map([["labels", { version: 1, value: { employee: "Colleague" } }]])) })
+})
+
 test("Bureau rejects an unsupported domain record at startup before directory seeding", async () => {
   await boot(async (bureau, tables) => {
     await expect(bureau.status()).resolves.toEqual({ ready: false, code: "storage_incompatible" })

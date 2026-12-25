@@ -4,6 +4,7 @@ export class StorageError extends Error {
 export interface VersionedState {
   get(): unknown | Promise<unknown>
   set(value: unknown): Promise<void>
+  delete?(): Promise<void>
 }
 interface VersionOptions<T> {
   version: number
@@ -43,6 +44,11 @@ export function createVersionedStore<T>(state: VersionedState, options: VersionO
       const next = options.decode(transform(await load()))
       await state.set(envelope(next))
       return next
+    }),
+    clear: () => run(async () => {
+      if (!state.delete) throw new Error("State cannot be cleared")
+      await load()
+      await state.delete()
     }),
   }
 }

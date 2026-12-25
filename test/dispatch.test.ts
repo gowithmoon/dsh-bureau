@@ -1,10 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest"
 import { mkdtempSync, rmSync } from "node:fs"
+import { once } from "node:events"
+import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createBureau } from "../src/host/bureau.js"
 import { memoryBureauStorage, type BureauStorage } from "../src/host/bureau-storage.js"
-import { coordinatorBindings, coordinatorLabels } from "../src/host/coordinator.js"
+import { coordinatorBindings, coordinatorLabels, coordinatorPersona, createCoordinatorPersona } from "../src/host/coordinator.js"
 import { installCoordinator } from "../src/host/coordinator-host.js"
 import { createDirectory } from "../src/host/directory.js"
 import { createMemberAttachment, installDirect } from "../src/host/direct-host.js"
@@ -13,6 +15,7 @@ import { openRoomMessages } from "../src/host/room-messages.js"
 import { createRooms } from "../src/host/rooms.js"
 import { installRoomTools } from "../src/host/room-tools.js"
 import { installTaskHost } from "../src/host/task-host.js"
+import { coordinatorPath } from "../src/shared/coordinator.js"
 
 type Host = Parameters<Parameters<typeof installTaskHost>[0]['inject']>[1] extends (host: infer H) => void ? H : never
 type Agent = ReturnType<Host['agents']['list']>[number]
@@ -78,7 +81,8 @@ async function fixture() {
   const storage = async () => state
   const bindings = coordinatorBindings(storage)
   await bindings.update(() => [{ kind: "coordinator", sessionId: "owner", workspace: { path: "/one", name: "One" }, preset: "default", createdAt: 1 }])
-  await coordinatorLabels(storage).update(() => ({ room: "项目区", report: "回执" }))
+  const labels = coordinatorLabels(storage)
+  await labels.update(() => ({ room: "项目区", report: "回执" }))
   const workspaces = [{ id: "one", path: "/one" }, { id: "two", path: "/two" }]
   const listWorkspaces = vi.fn(async () => workspaces.map(({ id, path }) => ({ name: id, path })))
   const owner = nativeAgent("owner", "/one")
@@ -125,15 +129,17 @@ async function fixture() {
     wake: request => task.wake(request), onTaskRemoved: id => task.release(id),
   })
   let rooms = makeRooms()
+  const persona = createCoordinatorPersona({ labels, personaSettings: coordinatorPersona(storage) })
   const bureau = createBureau({ storage: { ready: async () => true } }, {
     storage, attachMember: member.attach, directory: async () => directory, rooms: async () => rooms,
+    coordinatorPersona: async () => persona,
   })
   let task = installTaskHost(host, bureau)
   const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces,
+  return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces,
     atDeletion(callback: () => void) { deletionReached = callback },
     failNextBindingWrite() { failBindingWrite = true },
     failNextBindingDelete() { failBindingDelete = true },
@@ -307,25 +313,31 @@ it("restores task tools with the same member restrictions and routes a report ba
   expect(create).toHaveBeenCalledTimes(1)
 })
 
-it("guides the coordinator through delegation, progress, and direct replies on every turn", async () => {
-  const { bureau, owner } = await fixture()
+function coordinatorHost({ bureau, labels }: Pick<Awaited<ReturnType<typeof fixture>>, "bureau" | "labels">) {
   type CoordinatorHost = Parameters<Parameters<typeof installCoordinator>[0]["inject"]>[1] extends (host: infer H) => void ? H : never
+  let attach!: (event: { agent: Agent }) => void | Promise<undefined>
+  let route!: Parameters<CoordinatorHost["webServer"]["register"]>[0]
   const host: CoordinatorHost = {
     inject(_deps, apply) { apply(host) },
     effect(acquire) { cleanup.push(acquire()) },
-    agents: { get: () => owner.agent, list: () => [] },
-    sessionController: { create: async () => { throw new Error("Unexpected session creation") }, resolveAgent: async () => owner.agent },
+    agents: { get: () => undefined, list: () => [] },
+    sessionController: { create: async () => { throw new Error("Unexpected session creation") }, resolveAgent: async () => { throw new Error("Unexpected session resume") } },
     sessionQuery: { listSessions: async () => [], readTitle: async () => undefined },
     workspaceRegistry: { list: () => [] },
-    webServer: { register: () => () => {} },
+    webServer: { register(value) { route = value; return () => {} } },
     on(event, callback) { if (event === "agent/created") attach = callback },
   }
-  let attach!: (event: { agent: typeof owner.agent }) => void | Promise<undefined>
-  installCoordinator(host, bureau, () => {})
+  installCoordinator(host, bureau, () => {}, labels)
+  return { attach, route }
+}
+
+it("guides the coordinator through delegation, progress, and direct replies on every turn", async () => {
+  const { bureau, labels, owner } = await fixture()
+  const { attach } = coordinatorHost({ bureau, labels })
   await attach({ agent: owner.agent })
 
   const first = await owner.prompt()
-  const tools = ["ask_user_question", "bureau_create_room", "bureau_list_employees", "bureau_progress", "bureau_read_room", "bureau_send_message", "bureau_set_employees", "bureau_toolset"]
+  const tools = ["ask_user_question", "bureau_add_participant", "bureau_create_room", "bureau_list_employees", "bureau_progress", "bureau_read_room", "bureau_send_message", "bureau_set_employees", "bureau_toolset"]
   expect([...new Set(first.match(/\b(?:bureau_\w+|ask_user_question)\b/g))].sort()).toEqual(tools)
   expect(first).toMatch(/reply directly to the user/i)
   expect(first).toMatch(/only when .*user.*decis/i)
@@ -335,13 +347,112 @@ it("guides the coordinator through delegation, progress, and direct replies on e
   expect(first).toContain("项目区")
   expect(first).toContain("回执")
 
-  await coordinatorLabels(bureau.storage).update(() => ({ coordinator: "Convener", progress: "Status Board" }))
+  await labels.update(() => ({ coordinator: "Convener", progress: "Status Board" }))
   const next = await owner.prompt()
   expect(next).toContain("Convener")
   expect(next).toContain("Status Board")
   expect(next).not.toContain("秘书长")
   expect(next).not.toContain("项目区")
   expect([...new Set(next.match(/\b(?:bureau_\w+|ask_user_question)\b/g))].sort()).toEqual(tools)
+})
+
+it("saves one raw persona through the owner route and refreshes already open coordinator turns", async () => {
+  const { bureau, labels, owner } = await fixture()
+  const other = nativeAgent("other", "/two")
+  await coordinatorBindings(bureau.storage).update(current => [...current, {
+    kind: "coordinator", sessionId: other.agent.id, workspace: { path: "/two", name: "Two" }, preset: "default", createdAt: 2,
+  }])
+  const { attach, route } = coordinatorHost({ bureau, labels })
+  await attach({ agent: owner.agent })
+  await attach({ agent: other.agent })
+  expect(route).toMatchObject({ path: `/${coordinatorPath}`, auth: "required" })
+  const server = createServer((req, res) => {
+    const kind = req.headers["x-test-peer"]
+    void route.handler(req, res, typeof kind === "string" ? { principal: { kind } } : undefined)
+  }).listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address() as { port: number }
+  const url = `http://127.0.0.1:${address.port}${route.path}`
+  const ownerHeaders = { "x-test-peer": "owner" }
+  const read = () => fetch(url, { headers: ownerHeaders })
+  const post = (body: string, overrides: Record<string, string> = {}) => fetch(url, { method: "POST", body, headers: {
+    ...ownerHeaders, "x-bureau-request": "1", "content-type": "application/json", ...overrides,
+  } })
+  const saveBody = (text: unknown) => JSON.stringify({ action: "persona.save", text })
+  try {
+    const first = await owner.prompt()
+    const initial = await (await read()).json()
+    expect(initial.persona).toMatchObject({ isDefault: true, text: expect.stringContaining("{employee}") })
+
+    const text = "  Begin with a brief for {employee} in {room}; preserve {unknown}.\n\tDo not send an early update.  "
+    expect((await fetch(url)).status).toBe(403)
+    expect((await fetch(url, { headers: { "x-test-peer": "guest" } })).status).toBe(403)
+    const deniedHeaders: Record<string, string>[] = [{ "x-test-peer": "guest" }, { "x-bureau-request": "0" },
+      { "sec-fetch-site": "cross-site" }, { "content-type": "text/plain" }]
+    for (const headers of deniedHeaders) {
+      const denied = await post(saveBody(text), headers)
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toEqual({ code: "forbidden" })
+    }
+    expect(await (await read()).json()).toEqual(initial)
+    const saved = await post(saveBody(text))
+    expect(saved.status).toBe(200)
+    const persona = { text, isDefault: false, defaultText: initial.persona.defaultText }
+    expect(await saved.json()).toEqual({ persona })
+    expect(await (await read()).json()).toMatchObject({ persona })
+    await expect((await bureau.coordinatorPersona()).read()).resolves.toEqual(persona)
+    const [nextOwner, nextOther] = await Promise.all([owner.prompt(), other.prompt()])
+    expect(nextOwner).toBe(nextOther)
+    expect(nextOwner).toContain('  Begin with a brief for "员工" in "项目区"; preserve {unknown}.\n\tDo not send an early update.  ')
+    expect(nextOwner.split("\n\nFixed collaboration protocol:\n")[1]).toBe(first.split("\n\nFixed collaboration protocol:\n")[1])
+    expect(first).toContain("Work serially by default")
+    expect(first).not.toContain("Begin with a brief")
+    expect((await post(JSON.stringify({ action: "labels", labels: { employee: "同事", room: "工作区" } }))).status).toBe(200)
+    expect(await owner.prompt()).toContain('Begin with a brief for "同事" in "工作区"; preserve {unknown}.')
+    expect(await (await read()).json()).toMatchObject({ persona })
+
+    const chinese = "协".repeat(4000)
+    const large = await post(saveBody(chinese))
+    expect(large.status).toBe(200)
+    expect(await large.json()).toMatchObject({ persona: { text: chinese } })
+    // Each escaped supplementary code point takes 12 bytes in JSON.
+    const escaped = await post(`{"action":"persona.save","text":"${"\\ud83c\\udf19".repeat(4000)}"}`)
+    expect(escaped.status).toBe(200)
+    const escapedText = "🌙".repeat(4000)
+    expect(await escaped.json()).toMatchObject({ persona: { text: escapedText } })
+
+    for (const invalid of [null, "字".repeat(4001), "bad\u0001"]) {
+      const result = await post(saveBody(invalid))
+      expect(result.status).toBe(422)
+      expect(await result.json()).toEqual({ code: "invalid_persona" })
+    }
+    const oversized = await post(saveBody("a".repeat(100_000)))
+    expect(oversized.status).toBe(400)
+    expect(await oversized.json()).toEqual({ code: "invalid_request" })
+    expect(await (await read()).json()).toMatchObject({ persona: { text: escapedText } })
+
+    const cleared = await post(saveBody(" \n\t"))
+    expect(cleared.status).toBe(200)
+    expect(await cleared.json()).toEqual({ persona: initial.persona })
+    expect(await owner.prompt()).toContain("Work serially by default")
+
+    expect((await post(saveBody(text))).status).toBe(200)
+    const resetBody = JSON.stringify({ action: "persona.reset" })
+    for (const headers of deniedHeaders) {
+      const denied = await post(resetBody, headers)
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toEqual({ code: "forbidden" })
+    }
+    expect(await (await read()).json()).toMatchObject({ persona })
+    const reset = await post(resetBody)
+    expect(reset.status).toBe(200)
+    expect(await reset.json()).toEqual({ persona: initial.persona })
+    expect(await (await read()).json()).toMatchObject({ persona: initial.persona })
+    for (const prompt of await Promise.all([owner.prompt(), other.prompt()])) {
+      expect(prompt).toContain('Delegate work that a "同事" can do')
+      expect(prompt).not.toContain("Begin with a brief")
+    }
+  } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
 })
 
 it("refreshes task identity, role labels, departments and room title on the same session’s next prompt", async () => {

@@ -196,6 +196,12 @@ ${bureauFeedbackStyles(".bureau-workbench")}
   font: var(--dsw-font-xxs-12);
 }
 .bureau-settings-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-start: 16px; }
+.bureau-settings-persona { margin-block-start: 24px; }
+.bureau-settings-persona textarea { display: block; resize: vertical; }
+.bureau-settings-persona .bureau-settings-title,
+.bureau-settings-persona .bureau-settings-help { overflow-wrap: anywhere; }
+.bureau-settings-persona-details { margin-block-start: 6px; }
+.bureau-settings-persona-count { font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary); }
 
 @container bureau-page (max-width: 840px) {
   .bureau-settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }

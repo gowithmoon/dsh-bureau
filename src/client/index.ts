@@ -1,7 +1,7 @@
 import * as React from "react"
 import en from "../../locale/en.json" with { type: "json" }
 import zh from "../../locale/zh.json" with { type: "json" }
-import { defaultLabels, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
+import { defaultLabels, type CoordinatorPersona, type CoordinatorSnapshot, type Labels } from "../shared/coordinator.js"
 import { EmployeePanel } from "./directory.js"
 import { DepartmentPanel } from "./departments.js"
 import type { Translate } from "./coordinator.js"
@@ -78,6 +78,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
   const [showThread, showMobileThread] = React.useState(!!target.roomId)
   const [workspacePath, setWorkspacePath] = React.useState("")
   const [labelEdits, setLabelEdits] = React.useState<Partial<Labels>>({})
+  const [personaDraft, setPersonaDraft] = React.useState<string>()
   const lastDestination = React.useRef(target.revision)
   React.useEffect(() => {
     if (lastDestination.current === target.revision) return
@@ -90,6 +91,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
   }, [target])
   const [snapshot, setSnapshot] = React.useState<CoordinatorSnapshot>()
   const lastSavedLabels = React.useRef<Partial<Labels> | undefined>(undefined)
+  const lastSavedPersona = React.useRef<CoordinatorPersona | undefined>(undefined)
   const [readError, setReadError] = React.useState<"unavailable" | "pageReadFailed">()
   const [reading, setReading] = React.useState(true)
   const [attempt, refresh] = React.useReducer((x: number) => x + 1, 0)
@@ -99,13 +101,15 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
   React.useEffect(() => {
     const controller = new AbortController()
     const labelsAtRead = lastSavedLabels.current
+    const personaAtRead = lastSavedPersona.current
     setReading(true)
     void coordinatorRequest<CoordinatorSnapshot>(AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
       .then(value => {
         if (controller.signal.aborted) return
-        const savedDuringRead = lastSavedLabels.current !== labelsAtRead ? lastSavedLabels.current : undefined
-        setSnapshot(savedDuringRead ? { ...value, labels: savedDuringRead } : value)
-        if (!savedDuringRead) reportLabels(value.labels)
+        const savedLabels = lastSavedLabels.current !== labelsAtRead ? lastSavedLabels.current : undefined
+        const savedPersona = lastSavedPersona.current !== personaAtRead ? lastSavedPersona.current : undefined
+        setSnapshot({ ...value, labels: savedLabels ?? value.labels, persona: savedPersona ?? value.persona })
+        if (!savedLabels) reportLabels(value.labels)
         setReadError(undefined)
       })
       .catch((error: unknown) => {
@@ -119,6 +123,10 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
     lastSavedLabels.current = value
     setSnapshot(previous => previous && { ...previous, labels: value })
     reportLabels(value)
+  }
+  function updatePersona(value: CoordinatorPersona) {
+    lastSavedPersona.current = value
+    setSnapshot(previous => previous && { ...previous, persona: value })
   }
   async function openNativeSession(sessionId: string, signal: AbortSignal) {
     try {
@@ -137,7 +145,8 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
       readError && h(PageLoadFailure, { message: t(readError), retryLabel: t("retry"), retry: refresh, busy: reading }),
       reading && (!snapshot || readError) && h(PageLoading, { message: t(readError ? "pageLoading" : "loading") }),
       snapshot && (section === "settings" ? h(SettingsPanel, { current: snapshot.labels, defaults, edits: labelEdits,
-        setEdits: setLabelEdits, setLabels: updateLabels, t })
+        setEdits: setLabelEdits, setLabels: updateLabels, persona: snapshot.persona, setPersona: updatePersona,
+        personaDraft, setPersonaDraft, t })
         : section === "room" ? h(RoomPanel, { key: destination.revision, snapshot, labels, t, language, base, threads, initialRoomId: destination.roomId,
           consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, showThread, showMobileThread,
           open: openNativeSession })

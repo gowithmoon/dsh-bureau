@@ -5,7 +5,7 @@ import type { createBureau } from "./bureau.js"
 import { installRoomTools } from "./room-tools.js"
 import type { MemberAgent } from "./member-access.js"
 import { BodyTooLarge, readJson } from "./request-json.js"
-import { CoordinatorError, coordinatorBindings, coordinatorLabels, createCoordinator } from "./coordinator.js"
+import { CoordinatorError, coordinatorBindings, createCoordinator, type coordinatorLabels } from "./coordinator.js"
 
 interface Agent {
   id: string
@@ -35,13 +35,14 @@ interface CoordinatorContext {
 }
 declare function handlerSignature(req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }): Promise<void>
 
-export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bureau: ReturnType<typeof createBureau>, rolesChanged: () => void) {
+export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bureau: ReturnType<typeof createBureau>,
+  rolesChanged: () => void, labels: ReturnType<typeof coordinatorLabels>) {
   host.inject(["agents", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const { storage } = bureau
     const bindings = coordinatorBindings(storage)
-    const labels = coordinatorLabels(storage)
     const pending = new Set<string>()
     let prompt: string
+    const renderPrompt = async () => (await bureau.coordinatorPersona()).renderPrompt()
     const facade = createCoordinator({
       bindings, labels,
       workspaces: async () => ctx.workspaceRegistry.list().map(({ path, title }) => ({ path, name: title })),
@@ -83,13 +84,13 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
     let live = true
     async function install(agent: Agent) {
       if (!pending.has(agent.id) && !await facade.binding(agent.id)) return
-      prompt ??= await facade.persona()
+      prompt ??= await renderPrompt()
       if (!live || disposed.has(agent) || register.has(agent)) return
       const undoPrompt = agent.ctx.systemPrompt.section({
         name: "bureau_coordinator", order: 500, text: () => prompt, interpolate: false,
       })
       const undoRefresh = agent.ctx.on("system-prompt/assemble", async (_input, _context, next) => {
-        const [presentation, text] = await Promise.all([next(), facade.persona()])
+        const [presentation, text] = await Promise.all([next(), renderPrompt()])
         return { ...presentation, sections: presentation.sections.map(section => section.name === "bureau_coordinator" ? { ...section, text } : section) }
       })
       let undoTool: () => void
@@ -120,8 +121,10 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
           let action = "snapshot"
           try {
             if (req.method === "GET") {
-              const [workspaces, conversations, labels] = await Promise.all([facade.workspaces(), facade.list(), facade.labels()])
-              return reply(200, { workspaces, conversations, labels } satisfies CoordinatorSnapshot)
+              const [workspaces, conversations, labels, persona] = await Promise.all([
+                facade.workspaces(), facade.list(), facade.labels(), bureau.coordinatorPersona().then(settings => settings.read()),
+              ])
+              return reply(200, { workspaces, conversations, labels, persona } satisfies CoordinatorSnapshot)
             }
             if (req.method !== "POST") return reply(405, { code: "invalid_request" })
             if (req.headers["x-bureau-request"] !== "1" || req.headers["sec-fetch-site"] === "cross-site" ||
@@ -142,10 +145,12 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
             if (action === "labels") {
               const labels: Partial<Labels> = await facade.setLabels(body.labels)
               rolesChanged()
-              prompt = await facade.persona()
+              prompt = await renderPrompt()
               return reply(200, { labels })
             }
             if (action === "label.reset") return reply(200, { labels: await facade.resetLabel(body.key) })
+            if (action === "persona.save") return reply(200, { persona: await (await bureau.coordinatorPersona()).save(body.text) })
+            if (action === "persona.reset") return reply(200, { persona: await (await bureau.coordinatorPersona()).reset() })
             return reply(400, { code: "invalid_request" })
           } catch (error) {
             if (error instanceof SyntaxError || error instanceof BodyTooLarge) return reply(400, { code: "invalid_request" })
@@ -160,7 +165,9 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
 }
 
 async function requestBody(req: IncomingMessage) {
-  const value = await readJson(req, 8192)
+  // Actions share a streaming cap because the action is only known after parsing.
+  // Allow 4000 code points even as JSON-escaped surrogate pairs (12 bytes each), plus the action envelope.
+  const value = await readJson(req, 64 * 1024)
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new SyntaxError("Expected object")
   return value as Record<string, unknown>
 }
