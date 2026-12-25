@@ -219,20 +219,35 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
       agent.status = "idle"
       listeners["agent/status"]?.({ agent, status: "idle" })
     },
-    sendToIdle(agent: ReturnType<typeof nativeAgent>["agent"], message: NativeInput, turn: number) {
+    sendToIdle(agent: ReturnType<typeof nativeAgent>["agent"], message: NativeInput, turn: number, reentrantWake?: NativeInput) {
       // rc.4 emits insertion synchronously, then reserves a waking driver even
       // if an observer removed the message. Reservation emits running before turn/start.
       const inbox = agent.inbox.nextTurn as NativeInput[]
       inbox.push(message)
       listeners["agent/inbox/inserted"]?.({ agent, message })
+      if (reentrantWake) {
+        // A nested send inserts its own input and reserves the driver first.
+        // The outer send then finds the existing driver and cannot reserve a second one.
+        inbox.push(reentrantWake)
+        listeners["agent/inbox/inserted"]?.({ agent, message: reentrantWake })
+      }
       let aborted = false
-      vi.mocked(agent.cancel).mockImplementationOnce(() => { aborted = true })
+      vi.mocked(agent.cancel).mockImplementationOnce((_cause, options) => {
+        if (!options?.keepInbox) { inbox.length = 0; (agent.inbox.nextStep as NativeInput[]).length = 0 }
+        aborted = true
+      })
       agent.status = "running"
       listeners["agent/status"]?.({ agent, status: "running" })
       if (!aborted) {
         const append = (type: string, data: object) => listeners["session/event"]?.(agent.session, agents.get(agent.id)!.append({ type, data }))
         append("turn/start", { turn })
-        if (inbox.shift()) append("step/start", { turn, step: 1 })
+        const claimed = (agent.inbox.nextStep as NativeInput[]).splice(0)
+        const queued = inbox.shift()
+        if (queued) claimed.push(queued)
+        if (claimed.length) {
+          append("step/start", { turn, step: 1 })
+          for (const input of claimed) append("user/message", input)
+        }
         append("turn/end", { turn, reason: { kind: "completed" } })
       }
       agent.status = "idle"
@@ -573,7 +588,7 @@ it("can stop an archived room with partial failures without retrying a child tha
   expect((await f.rooms.readMessages(f.room.id, { afterSeq: 1 })).messages).toMatchObject([{ kind: "system" }])
 })
 
-it("stays stopped when an interrupted child settles after idle, then accepts a new assignment", async () => {
+it("leaves parked input untouched when an interrupted child settles after idle, then runs it with a new assignment", async () => {
   const f = await fixture()
   await f.rooms.postUserMessage(f.room.id, { content: "Assign", mentions: [f.employeeId] })
   const { sessionId } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
@@ -587,16 +602,36 @@ it("stays stopped when an interrupted child settles after idle, then accepts a n
   // concurrent status read must not release the stop's settlement guard.
   f.subagents.mockResolvedValue([])
   expect((await f.rooms.detailsWithMemberStatus(f.room.id)).stoppable).toBe(false)
+  const parked = member.agent.inbox.nextStep as NativeInput[]
+  parked.push({ id: "parked-input" })
   f.sendToIdle(member.agent, { id: "late-notice", source: { kind: "subagent-settled", form: "notice", senderSessionId: child.id } }, 2)
   f.listeners["subagent/end"]?.({ ...child, stopReason: "aborted" })
   expect((await f.rooms.detailsWithMemberStatus(f.room.id)).status.members).toMatchObject([{ state: "idle", stopped: true }])
   expect((await member.agent.session.readEvents()).filter(event => event.type === "turn/start")).toHaveLength(1)
+  expect(member.agent.inbox.nextStep).toMatchObject([{ id: "parked-input" }])
 
   await f.rooms.postUserMessage(f.room.id, { content: "Assign again", mentions: [f.employeeId] })
   const wake = vi.mocked(member.agent.followup).mock.calls.at(-1)![0]
   f.sendToIdle(member.agent, wake, 2)
   expect((await f.rooms.detailsWithMemberStatus(f.room.id)).status.members[0]?.stopped).toBeUndefined()
   expect((await member.agent.session.readEvents()).filter(event => event.type === "step/start")).toHaveLength(2)
+  expect((await member.agent.session.readEvents()).filter(event => event.type === "user/message").map(event => event.data))
+    .toMatchObject([{ id: "parked-input" }, { id: wake.id }])
+})
+
+it("does not cancel a genuine native wake sent reentrantly during a stopped child's notice", async () => {
+  const f = await fixture()
+  await f.rooms.postUserMessage(f.room.id, { content: "Assign", mentions: [f.employeeId] })
+  const { sessionId } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
+  const member = f.agents.get(sessionId)!
+  const child = { id: "child", provider: "native", runId: "run", local: true, parentSessionId: sessionId }
+  f.subagents.mockResolvedValue([{ id: child.id, kind: "child", activity: "running", parentId: sessionId }])
+  expect(await f.bureau.stopMember("owner", f.room.id, f.employeeId, "Stop child")).toMatchObject({ result: "stopped" })
+  f.sendToIdle(member.agent, { id: "late-notice", source: { kind: "subagent-settled", form: "notice", senderSessionId: child.id } }, 1,
+    { id: "genuine-new-wake", source: { kind: "user" } })
+  f.listeners["subagent/end"]?.({ ...child, stopReason: "aborted" })
+  expect((await member.agent.session.readEvents()).filter(event => event.type === "user/message").map(event => event.data))
+    .toMatchObject([{ id: "genuine-new-wake" }])
 })
 
 it("does not wake for an owned job killed by Stop even when it settles before the interrupted child", async () => {
@@ -608,8 +643,9 @@ it("does not wake for an owned job killed by Stop even when it settles before th
   f.jobs.mockReturnValue([{ id: "stopped-job", owner: sessionId, status: "running" }])
   f.subagents.mockResolvedValue([{ id: child.id, kind: "child", activity: "running", parentId: sessionId }])
   expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: true })
-  const inject = (id: string) => (member.agent.inbox.nextStep as NativeInput[]).push({ id, source: { kind: "tool-jobs", form: "notice" } })
-  f.settleJob(sessionId, "stopped-job", () => inject("stale-job-notice"))
+  const announce = vi.fn(() => (member.agent.inbox.nextStep as NativeInput[]).push({ id: "stale-job-notice", source: { kind: "tool-jobs", form: "notice" } }))
+  f.settleJob(sessionId, "stopped-job", announce)
+  expect(announce).not.toHaveBeenCalled()
   f.sendToIdle(member.agent, { id: "late-child-notice", source: { kind: "subagent-settled", form: "notice", senderSessionId: child.id } }, 1)
   f.listeners["subagent/end"]?.({ ...child, stopReason: "aborted" })
   expect((await f.rooms.detailsWithMemberStatus(f.room.id)).status.members).toMatchObject([{ state: "idle", stopped: true }])

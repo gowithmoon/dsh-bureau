@@ -130,7 +130,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     // Keep interrupted IDs through the end event, not merely while catalogued.
     // An unloaded child can still have a settlement notice on its way.
     const interrupted = new Map<string, { owner: SessionAgent; parent: SessionAgent | undefined }>()
-    const removedIdleNotice = new WeakSet<SessionAgent>()
+    const idleNotice = new WeakMap<SessionAgent, string>()
     const stoppedJobWaits = new Set<AbortController>()
     let observingRooms: Rooms | undefined
     let live = true
@@ -521,7 +521,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     ctx.on("subagent/end", ({ runId, parentSessionId, id }) => {
       externalRuns.delete(runId)
       const parent = interrupted.get(id)?.parent
-      if (parent) removedIdleNotice.delete(parent)
+      if (parent && idleNotice.get(parent) === id) idleNotice.delete(parent)
       interrupted.delete(id)
       if (live) {
         const liveParent = liveAgent(parentSessionId)
@@ -533,12 +533,21 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
     ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+      if (!live) return
       const source = message.source
-      if (!live || source?.kind !== "subagent-settled" || source.form !== "notice" || !source.senderSessionId ||
-        interrupted.get(source.senderSessionId)?.parent !== agent) return
+      if (source?.kind !== "subagent-settled" || source.form !== "notice" || !source.senderSessionId ||
+        interrupted.get(source.senderSessionId)?.parent !== agent) {
+        // A reentrant insertion may have its own wake. The Host does not
+        // expose wake intent here, so defer to any newly arriving input.
+        idleNotice.delete(agent)
+        return
+      }
       // rc.4 sends the waking notice before publishing subagent/end, even
       // when the child's Session has already left the descendant catalog.
-      if (agent.inbox.remove(message.id) && agent.status === "idle") removedIdleNotice.add(agent)
+      const child = source.senderSessionId
+      if (agent.status === "idle") idleNotice.set(agent, child)
+      // Arm before removal, which can synchronously notify other listeners.
+      if (!agent.inbox.remove(message.id) && idleNotice.get(agent) === child) idleNotice.delete(agent)
     })
     ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {
       if (!live || unavailable.has(agent) || agent.id !== agent.session.header.id) return
@@ -594,10 +603,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     })
     ctx.on("agent/status", ({ agent, status }) => {
       if (!live) return
-      // Removing the only waking message stops a latched wake, but an already
-      // idle rc.4 Agent still reserves a driver. Cancel that empty reservation
-      // before turn/start without clearing any unrelated pending input.
-      if (status === "running" && removedIdleNotice.delete(agent) && idleInbox(agent)) {
+      // Removing a waking message does not prevent an idle rc.4 Agent from
+      // reserving a driver. Do not let that reservation claim parked input.
+      if (status === "running" && idleNotice.delete(agent)) {
         cancelled.add(agent)
         agent.cancel({ kind: "user" }, { keepInbox: true })
       }
