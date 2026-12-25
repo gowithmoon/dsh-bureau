@@ -4,7 +4,7 @@ import type { MessagePage, RoomMessage, WakeWarning } from "../shared/rooms.js"
 import { StorageError } from "./storage.js"
 import type { RoomWake } from "./rooms.js"
 
-type Row = Omit<RoomMessage, "mentions"> & { mentions: string }
+type Row = Omit<RoomMessage, "mentions" | "notice"> & { mentions: string; notice: RoomMessage["notice"] | null }
 type WakeTarget = Pick<RoomWake, "target" | "reason" | "author">
 export type WakeBatch = {
   id: string; roomId: string; target: string; reason: WakeTarget["reason"]; senderKind: RoomMessage["senderKind"];
@@ -27,7 +27,7 @@ export function openRoomMessages(path: string) {
       );
       PRAGMA user_version = 1;
     `)
-    else if (version !== 1 && version !== 2 && version !== 3 && version !== 4) throw new StorageError("storage_incompatible")
+    else if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new StorageError("storage_incompatible")
     if (version === 0 || version === 1) db.exec(`
       CREATE TABLE wakes (
         id TEXT PRIMARY KEY, room_id TEXT NOT NULL, target TEXT NOT NULL,
@@ -40,23 +40,32 @@ export function openRoomMessages(path: string) {
       CREATE INDEX wakes_by_target ON wakes (target);
       PRAGMA user_version = 2;
     `)
-    if (version !== 3 && version !== 4) db.exec(`
+    if (version < 3) db.exec(`
       CREATE TABLE wake_warnings (room_id TEXT NOT NULL, target TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY (room_id, target));
       PRAGMA user_version = 3;
     `)
-    if (version !== 4) db.exec(`
+    if (version < 4) db.exec(`
       CREATE TABLE error_events (event_id TEXT UNIQUE, room_id TEXT NOT NULL, employee_id TEXT NOT NULL, seq INTEGER NOT NULL);
       CREATE INDEX unread_errors ON error_events (room_id, employee_id, seq);
       PRAGMA user_version = 4;
+    `)
+    if (version < 5) db.exec(`
+      ALTER TABLE messages ADD COLUMN notice TEXT CHECK (notice IS NULL OR (notice = 'silent' AND kind = 'system'));
+      CREATE TABLE silent_reminders (room_id TEXT NOT NULL, employee_id TEXT NOT NULL, PRIMARY KEY (room_id, employee_id));
+      CREATE TABLE task_wake_origins (id TEXT PRIMARY KEY, session_id TEXT NOT NULL);
+      CREATE INDEX task_wake_session ON task_wake_origins (session_id);
+      CREATE INDEX task_signals ON messages (room_id, sender_employee_id, seq)
+        WHERE sender_kind = 'employee' AND (kind = 'report' OR mentions <> '[]');
+      PRAGMA user_version = 5;
     `)
     db.exec("COMMIT")
     db.exec("PRAGMA journal_mode = WAL")
     // The room/seq index supplies MAX and keyset pagination. A single statement assigns and inserts the next seq atomically.
     const insert = db.prepare(`INSERT INTO messages
-      (id, room_id, seq, sender_kind, sender_employee_id, sender_name, kind, content, mentions, created_at)
-      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?) RETURNING seq`)
+      (id, room_id, seq, sender_kind, sender_employee_id, sender_name, kind, content, mentions, created_at, notice)
+      VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`)
     const select = `SELECT id, seq, sender_kind senderKind, sender_employee_id senderEmployeeId, sender_name senderName,
-      kind, content, mentions, created_at createdAt FROM messages WHERE room_id = ?`
+      kind, content, mentions, created_at createdAt, notice FROM messages WHERE room_id = ?`
     const older = db.prepare(`${select} AND seq < ? ORDER BY seq DESC LIMIT ?`)
     const newer = db.prepare(`${select} AND seq > ? ORDER BY seq ASC LIMIT ?`)
     const latest = db.prepare("SELECT created_at AS at FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1")
@@ -83,6 +92,15 @@ export function openRoomMessages(path: string) {
     const seenError = db.prepare("SELECT 1 FROM error_events WHERE event_id = ?")
     const unreadError = db.prepare("SELECT seq FROM error_events WHERE room_id = ? AND employee_id = ? AND seq > ? ORDER BY seq DESC LIMIT 1")
     const recordError = db.prepare("INSERT INTO error_events (event_id, room_id, employee_id, seq) VALUES (?, ?, ?, ?)")
+    const remind = db.prepare("INSERT OR IGNORE INTO silent_reminders (room_id, employee_id) VALUES (?, ?)")
+    const resetReminder = db.prepare("DELETE FROM silent_reminders WHERE room_id = ? AND employee_id = ?")
+    const taskSignal = db.prepare(`SELECT seq FROM messages WHERE room_id = ? AND sender_employee_id = ?
+      AND sender_kind = 'employee' AND (kind = 'report' OR mentions <> '[]') ORDER BY seq DESC LIMIT 1`)
+    const rememberTaskWake = db.prepare(`INSERT INTO task_wake_origins (id, session_id) VALUES (?, ?)
+      ON CONFLICT (id) DO UPDATE SET session_id = excluded.session_id`)
+    const ownsTaskWake = db.prepare("SELECT 1 FROM task_wake_origins WHERE id = ? AND session_id = ?")
+    const forgetTaskWake = db.prepare("DELETE FROM task_wake_origins WHERE id = ? AND session_id = ?")
+    const forgetTaskSession = db.prepare("DELETE FROM task_wake_origins WHERE session_id = ?")
     type Message = Omit<RoomMessage, "seq" | "id" | "createdAt">
     function transaction<T>(task: () => T): T {
       db.exec("BEGIN IMMEDIATE")
@@ -92,15 +110,29 @@ export function openRoomMessages(path: string) {
     function write(roomId: string, message: Message, targets: readonly WakeTarget[]) {
       const messageId = randomUUID()
       const { seq } = insert.get(messageId, roomId, roomId, message.senderKind, message.senderEmployeeId ?? null,
-        message.senderName ?? null, message.kind, message.content, JSON.stringify(message.mentions), Date.now()) as { seq: number }
+        message.senderName ?? null, message.kind, message.content, JSON.stringify(message.mentions), Date.now(), message.notice ?? null) as { seq: number }
       // A successful send always has durable delivery intent. Warning writes are not part of this transaction.
       for (const { target, reason, author } of targets)
         enqueue.run(randomUUID(), roomId, target, reason, author.senderKind, author.senderName ?? null)
+      if (message.senderKind === "employee" && message.senderEmployeeId) resetReminder.run(roomId, message.senderEmployeeId)
       return { messageId, seq }
     }
     return {
       latestAt: (roomId: string) => (latest.get(roomId) as { at: number } | undefined)?.at,
       append: (roomId: string, message: Message, targets: readonly WakeTarget[] = []) => transaction(() => write(roomId, message, targets)),
+      taskSignal: (roomId: string, employeeId: string) => (taskSignal.get(roomId, employeeId) as { seq: number } | undefined)?.seq ?? 0,
+      taskWakeOrigins: {
+        remember: (id: string, sessionId: string) => { rememberTaskWake.run(id, sessionId) },
+        owns: (id: string, sessionId: string) => !!ownsTaskWake.get(id, sessionId),
+        forget: (id: string, sessionId: string) => { forgetTaskWake.run(id, sessionId) },
+        forgetSession: (sessionId: string) => { forgetTaskSession.run(sessionId) },
+      },
+      appendSilent(roomId: string, employeeId: string, message: Omit<Message, "kind">, targets: readonly WakeTarget[]) {
+        return transaction(() => {
+          if (!remind.run(roomId, employeeId).changes) return
+          return write(roomId, { ...message, kind: "system", notice: "silent" }, targets)
+        })
+      },
       appendError(roomId: string, employeeId: string, ownerReadSeq: number, eventId: string | undefined,
         message: Omit<Message, "kind">, targets: readonly WakeTarget[]) {
         return transaction(() => {
@@ -130,8 +162,9 @@ export function openRoomMessages(path: string) {
       },
       page(roomId: string, direction: "before" | "after", seq: number, limit: number): MessagePage {
         const rows = (direction === "before" ? older : newer).all(roomId, seq, limit + 1) as unknown as Row[]
-        const messages = rows.slice(0, limit).map(({ senderName, senderEmployeeId, mentions, ...row }) => ({
-          ...row, senderName: senderName ?? undefined, senderEmployeeId: senderEmployeeId ?? undefined, mentions: JSON.parse(mentions) as string[],
+        const messages = rows.slice(0, limit).map(({ senderName, senderEmployeeId, mentions, notice, ...row }) => ({
+          ...row, senderName: senderName ?? undefined, senderEmployeeId: senderEmployeeId ?? undefined,
+          mentions: JSON.parse(mentions) as string[], ...(notice && { notice }),
         }))
         if (direction === "before") messages.reverse()
         return { messages, nextAfterSeq: messages.at(-1)?.seq ?? (direction === "after" ? seq : 0), hasMore: rows.length > limit }

@@ -5,6 +5,7 @@ import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import type { MemberAgent } from "./member-access.js"
 import { installRoomTools } from "./room-tools.js"
 import type { RoomWake, WakeWarning } from "./rooms.js"
+import { silentText, type BureauLanguage } from "./silent-text.js"
 import { createTaskStatus, type NativeEvent } from "./task-status.js"
 
 type Bureau = ReturnType<typeof createBureau>
@@ -34,6 +35,8 @@ interface TaskContext {
   effect(acquire: () => () => void, label: string): unknown
   on(event: "agent/created" | "agent/disposed", callback: (event: { agent: SessionAgent }) => void | Promise<undefined>): unknown
   on(event: "agent/status", callback: (event: { agent: SessionAgent; status: SessionAgent["status"] }) => void): unknown
+  on(event: "agent/inbox/claimed", callback: (event: { agent: SessionAgent; message: { id: string }; turn: number }) => void): unknown
+  on(event: "agent/inbox/discarded", callback: (event: { agent: SessionAgent; message: { id: string } }) => void): unknown
   on(event: "session/event", callback: (session: SessionAgent["session"], event: NativeEvent) => void): unknown
   sessions: { flush(session: SessionAgent["session"]): Promise<boolean> }
   agents: { list(): readonly SessionAgent[] }
@@ -45,7 +48,7 @@ interface TaskContext {
   workspaceRegistry: { list(): readonly { id: string; path: string }[] }
 }
 
-export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau) {
+export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau, language: () => BureauLanguage = () => "zh") {
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
@@ -60,6 +63,11 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const unavailable = new WeakSet<SessionAgent>()
     const draining = new Map<string, Promise<Result>>()
     const coldReceipts = new Map<string, { until: number; result: Promise<boolean> }>()
+    type Rooms = Awaited<ReturnType<Bureau["rooms"]>>
+    type Task = { rooms: Rooms; roomId: string; employeeId: string }
+    type Round = { turn: number; started: boolean; signal: number; wakeId?: string }
+    const tasks = new WeakMap<SessionAgent["session"], Task>()
+    const rounds = new WeakMap<SessionAgent["session"], Round>()
     let live = true
     readWakeReceipt = async (id, sessionId) => {
       if (handedOff.get(id) === sessionId) return true
@@ -83,6 +91,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     }
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
+      tasks.delete(agent.session)
+      rounds.delete(agent.session)
       status.remove(agent.id, agent)
       const dispose = attached.get(agent)
       attached.delete(agent)
@@ -90,7 +100,11 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     }
     releaseSession = id => {
       status.remove(id)
-      for (const [agent, release] of attached) if (agent.id === id) release.room()
+      for (const [agent, release] of attached) if (agent.id === id) {
+        tasks.delete(agent.session)
+        rounds.delete(agent.session)
+        release.room()
+      }
     }
     function attach(agent: SessionAgent) {
       if (!live || unavailable.has(agent)) return Promise.resolve(false)
@@ -117,6 +131,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             text: () => `Your task room id is ${binding.roomId}.` }))
         } catch (error) { for (const dispose of disposers.reverse()) dispose(); disposeMember(); throw error }
         attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
+        tasks.set(agent.session, { rooms, roomId: binding.roomId, employeeId: binding.employeeId })
         status.add(agent)
         return true
       })().finally(() => { attaching.delete(agent) })
@@ -204,7 +219,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         return restoreFailure
       }
       while (live) {
-        const names = { ...defaultLabels.zh, ...await labels.read() }
+        const overrides = await labels.read()
         if (!await rooms.canDispatch(roomId, employeeId)) {
           if (live) wakes.cancel(roomId, target)
           return "skipped"
@@ -222,15 +237,20 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         if (unavailable.has(agent)) return restoreFailure
         if (received) handedOff.set(batch.id, sessionId)
         if (!received) {
+          const locale = batch.reason === "silent" ? language() : "zh"
+          const names = { ...defaultLabels[locale], ...overrides }
           const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
-          const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]
-          const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
+          const text = batch.reason === "silent" ? silentText(locale, names).wake(sender, room.title, room.id) :
+            `${sender}在${names.room}「${room.title}」${{ mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
           const handoff = await rooms.dispatchWake(roomId, target, () => {
             if (!live) return "session_unavailable"
             if (unavailable.has(agent)) return restoreFailure
             if (agent.status === "running") return "deferred"
             wakes.claim(batch.id)
-            agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+             // followup can start the driver synchronously. The exact ID must be
+             // available before the claim, and survive native enqueue + restart.
+             if (employeeId !== undefined) rooms.taskWakeOrigins.remember(batch.id, sessionId)
+             agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
             handedOff.set(batch.id, sessionId)
             return "sent"
           })
@@ -272,12 +292,48 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const recoverSoon = (sessionId: string) => {
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
+    ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {
+      if (!live || unavailable.has(agent)) return
+      const task = tasks.get(agent.session)
+      const round = rounds.get(agent.session)
+      if (task && round?.turn === turn && !round.started && task.rooms.taskWakeOrigins.owns(message.id, agent.id))
+        round.wakeId = message.id
+    })
+    ctx.on("agent/inbox/discarded", ({ agent, message }) => {
+      if (live) tasks.get(agent.session)?.rooms.taskWakeOrigins.forget(message.id, agent.id)
+    })
     // The turn boundary itself may precede driver quiescence; idle is the final gate.
     ctx.on("session/event", (session, event) => {
       if (!live) return
       status.update(session, event)
+      const task = tasks.get(session)
+      const data = event.data as { turn?: number; reason?: { kind?: string } } | null
+      const turn = data?.turn
+      if (event.type === "turn/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
+        rounds.set(session, { turn, started: false, signal: task.rooms.taskSignal(task.roomId, task.employeeId) })
+      }
+      const round = rounds.get(session)
+      if (event.type === "step/start" && task && round && round.turn === data?.turn) {
+        round.started = true
+        if (round.wakeId) task.rooms.taskWakeOrigins.forget(round.wakeId, session.header.id)
+      }
       if (event.type !== "turn/end") return
       const sessionId = session.header.id
+      rounds.delete(session)
+      if (task && round?.wakeId && round.turn === turn) {
+        const outcome = data?.reason?.kind
+        // Errors and stops can return an unopened claim to the native inbox.
+        if (!round.started && (outcome === "completed" || outcome === "blocked"))
+          task.rooms.taskWakeOrigins.forget(round.wakeId, sessionId)
+        if (outcome === "completed" && task.rooms.taskSignal(task.roomId, task.employeeId) === round.signal) {
+          void labels.read().then(overrides => {
+            if (!live) return
+            const locale = language()
+            const names = { ...defaultLabels[locale], ...overrides }
+            return task.rooms.notifyTaskSilence(sessionId, task.roomId, task.employeeId, silentText(locale, names).message)
+          }).catch(() => { if (live) console.error("Bureau could not record a silent task turn", { sessionId }) })
+        }
+      }
       void bureau.handleTurnEnd(sessionId, event.data)
         .catch(() => { if (live) console.error("Bureau could not record task turn failure", { sessionId }) })
         .finally(() => recoverSoon(sessionId))

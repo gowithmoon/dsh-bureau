@@ -119,6 +119,7 @@
     "message_user": "User",
     "messageUserAvatar": "Me",
     "message_system": "System",
+    "message_silent": "{name} finished the turn without a {report}.",
     "message_error": "Error",
     "messageDeletedAuthor": "(deleted)",
     "messageDraft": "Message",

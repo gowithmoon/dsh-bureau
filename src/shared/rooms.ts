@@ -46,6 +46,7 @@ export interface RoomMessage {
   senderKind: "user" | "coordinator" | "employee" | "system"
   senderEmployeeId?: string; senderName?: string; senderTitle?: string; senderDeleted?: boolean
   kind: "text" | "report" | "system" | "error"
+  notice?: "silent"
   content: string; mentions: string[]
 }
 export interface MessagePage { messages: RoomMessage[]; nextAfterSeq: number; hasMore: boolean }

@@ -53,7 +53,7 @@ function nativeAgent(id: string, cwd: string) {
   } }
 }
 
-async function fixture() {
+async function fixture(language: () => "zh" | "en" = () => "zh") {
   const temp = mkdtempSync(join(tmpdir(), "bureau-dispatch-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages = openRoomMessages(join(temp, "messages.db"))
@@ -96,6 +96,7 @@ async function fixture() {
     "agent/created"?: (event: { agent: Agent }) => void | Promise<undefined>
     "agent/disposed"?: (event: { agent: Agent }) => void | Promise<undefined>
     "agent/status"?: (event: { agent: Agent; status: Agent["status"] }) => void
+    "agent/inbox/claimed"?: (event: { agent: Agent; message: Parameters<Agent["followup"]>[0]; turn: number }) => void
     "session/event"?: Parameters<Extract<Host["on"], (event: "session/event", callback: never) => unknown>>[1]
   } = {}
   const member = createMemberAttachment({ effect: acquire => cleanup.push(acquire()), get: () => undefined }, storage)
@@ -145,7 +146,7 @@ async function fixture() {
     },
     coordinatorPersona: async () => persona,
   })
-  let task = installTaskHost(host, bureau)
+  let task = installTaskHost(host, bureau, language)
   const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
   const employeeId = lin!.id
   const facade = await bureau.rooms()
@@ -161,14 +162,21 @@ async function fixture() {
       messages = openRoomMessages(join(temp, "messages.db"))
       rooms = makeRooms()
       startupGate = gate
-      task = installTaskHost(host, bureau)
+      task = installTaskHost(host, bureau, language)
       return rooms
     },
     idle(agent: ReturnType<typeof nativeAgent>["agent"]) {
       agent.status = "idle"
       listeners["agent/status"]?.({ agent, status: "idle" })
     },
-    turnEnd(agent: Agent) { listeners["session/event"]?.(agent.session, { type: "turn/end", data: {} }) },
+    startTurn(agent: Agent, turn: number, message?: Parameters<Agent["followup"]>[0]) {
+      listeners["session/event"]?.(agent.session, { type: "turn/start", data: { turn } })
+      if (message) listeners["agent/inbox/claimed"]?.({ agent, message, turn })
+      listeners["session/event"]?.(agent.session, { type: "step/start", data: { turn, step: 1 } })
+    },
+    turnEnd(agent: Agent, turn?: number, reason: object = { kind: "completed" }) {
+      listeners["session/event"]?.(agent.session, { type: "turn/end", data: turn === undefined ? {} : { turn, reason } })
+    },
   }
 }
 
@@ -214,6 +222,143 @@ it("creates one native task session per room and employee, including simultaneou
   expect(direct.agent.followup).not.toHaveBeenCalled()
   await expect(rooms.readRoom(direct.agent.id, room.id, {})).rejects.toMatchObject({ code: "unknown_caller" })
   await expect(rooms.readRoom(task!.agent.id, other.id, {})).rejects.toMatchObject({ code: "not_participant" })
+})
+
+it("writes a system message and wakes only the owning coordinator after an exact Bureau wake ends silently", async () => {
+  const { rooms, room, employeeId, owner, direct, agents, create, startTurn, turnEnd } = await fixture()
+  await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+  startTurn(task, 1, vi.mocked(task.followup).mock.calls[0]![0])
+  expect(owner.agent.followup).not.toHaveBeenCalled()
+  turnEnd(task, 1)
+
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+  expect((await rooms.readMessages(room.id, {})).messages).toMatchObject([
+    { senderKind: "user" }, { senderKind: "system", kind: "system", content: expect.stringContaining("Lin"), mentions: [] },
+  ])
+  expect(owner.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [
+    { type: "text", text: expect.stringContaining(`项目区「Release」本轮结束但没有回执。请用 bureau_read_room 读取项目区（roomId: ${room.id}）。`) },
+  ] }))
+  expect(direct.agent.followup).not.toHaveBeenCalled()
+  expect(task.followup).toHaveBeenCalledOnce()
+})
+
+it("localizes a silent notification and snapshots the member name and custom room and report labels", async () => {
+  const { bureau, rooms, room, employeeId, owner, agents, create, labels, startTurn, turnEnd } = await fixture(() => "en")
+  await labels.update(() => ({ room: "Workgroup", report: "Check-in" }))
+  await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+  startTurn(task, 1, vi.mocked(task.followup).mock.calls[0]![0])
+  const directory = await bureau.directory()
+  await directory.setEmployees([{ id: employeeId, name: "Lin at turn end" }])
+  turnEnd(task, 1)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+  await directory.setEmployees([{ id: employeeId, name: "New name" }])
+  expect((await rooms.readMessages(room.id, {})).messages.at(-1)).toMatchObject({
+    senderKind: "system", kind: "system", notice: "silent", senderName: "Lin at turn end", content: "Lin at turn end finished the turn without a Check-in.",
+  })
+  expect(owner.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [{
+    type: "text", text: `Lin at turn end finished the turn in Workgroup “Release” without a Check-in. Use bureau_read_room to read the Workgroup (roomId: ${room.id}).`,
+  }] }))
+})
+
+it("deduplicates across Host and message store restart, and plain speech resets only that room/member pair", async () => {
+  const f = await fixture()
+  const { room, employeeId, owner, agents, create, startTurn, turnEnd } = f
+  let rooms = f.rooms
+  const ping = async (roomId = room.id) => {
+    await rooms.postUserMessage(roomId, { content: "Check in", mentions: [employeeId] })
+    const bound = await rooms.taskSessionFor(roomId, employeeId)
+    return agents.get(bound!.sessionId)!.agent
+  }
+  const silent = async (task: Agent, turn: number) => {
+    startTurn(task, turn, vi.mocked(task.followup).mock.lastCall![0])
+    turnEnd(task, turn)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    return (await rooms.readMessages(room.id, {})).messages.filter(message => message.kind === "system")
+  }
+  expect(await silent(await ping(), 1)).toHaveLength(1)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+  rooms = f.restart()
+  expect(await silent(await ping(), 2)).toHaveLength(1)
+  const other = await rooms.create("owner", { title: "Elsewhere", workspacePath: "/two", participantIds: [employeeId] })
+  const otherTask = await ping(other.id)
+  await rooms.sendMessage(otherTask.id, other.id, { content: "Progress elsewhere" })
+  expect(await silent(await ping(), 3)).toHaveLength(1)
+  await silent(otherTask, 1)
+  expect((await rooms.readMessages(other.id, {})).messages.filter(message => message.kind === "system")).toHaveLength(1)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(2))
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+  const sameTask = await ping()
+  startTurn(sameTask, 4, vi.mocked(sameTask.followup).mock.lastCall![0])
+  await rooms.sendMessage(task.id, room.id, { content: "Local plain comment" })
+  turnEnd(sameTask, 4)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledTimes(3))
+  expect((await rooms.readMessages(room.id, {})).messages.filter(message => message.kind === "system")).toHaveLength(2)
+})
+
+it("recognizes a Bureau-owned native inbox item first claimed after Host restart", async () => {
+  const f = await fixture()
+  const { room, employeeId, owner, agents, create, listeners, startTurn, turnEnd } = f
+  await f.rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+  const sent = vi.mocked(task.followup).mock.lastCall![0]
+  const rooms = f.restart()
+  await listeners["agent/created"]?.({ agent: task })
+  startTurn(task, 1, sent)
+  turnEnd(task, 1)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+  expect((await rooms.readMessages(room.id, {})).messages.at(-1)?.notice).toBe("silent")
+})
+
+it.each(["error", "aborted", "native", "same text", "late claim", "report", "mention", "archived", "disabled", "removed"])(
+  "does not send a silent reminder for %s", async scenario => {
+    const { bureau, rooms, room, employeeId, owner, agents, create, listeners, startTurn, turnEnd } = await fixture()
+    await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+    const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+    task.status = "running"
+    const sent = vi.mocked(task.followup).mock.lastCall![0]
+    const native = { ...sent, id: "native-message" }
+    if (scenario === "native") Object.assign(native.source = { kind: "user" }, { rpcId: "native-request" })
+    startTurn(task, 1, ["native", "same text", "late claim"].includes(scenario) ? native : sent)
+    if (scenario === "late claim") listeners["agent/inbox/claimed"]?.({ agent: task, message: sent, turn: 1 })
+    if (scenario === "report") await rooms.sendMessage(task.id, room.id, { kind: "report", content: "Result" })
+    if (scenario === "mention") await rooms.sendMessage(task.id, room.id, { content: "Please review", mentions: ["coordinator"] })
+    if (scenario === "archived") await rooms.archive(room.id)
+    if (scenario === "disabled") await (await bureau.directory()).setEmployees([{ id: employeeId, disabled: true }])
+    if (scenario === "removed") await rooms.removeEmployee(employeeId)
+    turnEnd(task, 1, scenario === "error" ? { kind: "error", error: { code: "RATE_LIMIT" } } :
+      scenario === "aborted" ? { kind: "aborted" } : { kind: "completed" })
+    const count = ["report", "mention", "error"].includes(scenario) ? 1 : 0
+    if (count) await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+    else await new Promise<void>(resolve => setImmediate(resolve))
+    const { messages } = await rooms.readMessages(room.id, {})
+    expect(messages.some(message => message.kind === "system")).toBe(false)
+    expect(messages.some(message => message.kind === "error")).toBe(scenario === "error")
+    expect(owner.agent.followup).toHaveBeenCalledTimes(count)
+  })
+
+it("does not carry a report or a wake identity between consecutive turns of one running agent", async () => {
+  const { rooms, room, employeeId, owner, direct, agents, create, startTurn, turnEnd, idle } = await fixture()
+  await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+  const sent = vi.mocked(task.followup).mock.lastCall![0]
+  task.status = "running"
+  startTurn(task, 1, { ...sent, id: "native-before" })
+  await rooms.sendMessage(task.id, room.id, { kind: "report", content: "Earlier result" })
+  turnEnd(task, 1)
+  startTurn(task, 2, sent)
+  turnEnd(task, 2)
+  startTurn(task, 3, { ...sent, id: "native-after" })
+  turnEnd(task, 3)
+  for (const other of [direct.agent, owner.agent]) {
+    startTurn(other, 1, sent)
+    turnEnd(other, 1)
+  }
+  await vi.waitFor(async () => expect((await rooms.readMessages(room.id, {})).messages.map(message => message.kind)).toEqual(["text", "report", "system"]))
+  idle(task)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalled())
+  expect(direct.agent.followup).not.toHaveBeenCalled()
 })
 
 it("prefers current participation after re-adding a member and never wakes the former task session", async () => {
@@ -553,7 +698,7 @@ it("guides the coordinator through delegation, progress, and direct replies on e
   expect(first).toMatch(/reply directly to the user/i)
   expect(first).toMatch(/only when .*user.*decis/i)
   expect(first).toMatch(/do not .*quality/i)
-  expect(first).toMatch(/making progress, first use bureau_member_status/i)
+  expect(first).toMatch(/without reporting, use bureau_member_status before deciding whether to follow up, wait, or tell the user/i)
   expect(first).toMatch(/awaiting approval, remind the user.*instead of assigning the work again/i)
   expect(first).toMatch(/do not poll member status/i)
   expect(first).toMatch(/no .*search.*memory.*schedul.*imag.*attach.*interrupt/i)

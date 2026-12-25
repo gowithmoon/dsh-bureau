@@ -164,7 +164,8 @@ it("upgrades v3 message history and retries the same failure when durable wake e
   await rooms.bindRoomSession(room.id, member!.id, "task-a")
   await rooms.sendMessage("coordinator-a", room.id, { content: "Old history" })
   close()
-  sql("DROP TABLE error_events; PRAGMA user_version = 3")
+  sql(`DROP TABLE error_events; DROP TABLE silent_reminders; DROP TABLE task_wake_origins;
+    DROP INDEX task_signals; ALTER TABLE messages DROP COLUMN notice; PRAGMA user_version = 3`)
   bureau = open()
   rooms = await bureau.rooms()
   const fail = () => bureau.handleTurnEnd("task-a", { turn: 1, reason: { kind: "error", error: { code: "PRIVATE_DATA" } } })

@@ -118,8 +118,11 @@ function MessageTimeline({ history, participants, peopleNames, directory, labels
          directory && senderEmployeeId ? { requestedAt: directory.requestedAt, employee: employees?.get(senderEmployeeId) } : undefined)
       const coordinator = senderKind === "coordinator"
       const person = senderEmployeeId && !senderDeleted ? people.get(senderEmployeeId) : undefined
-      const name = senderName ?? (coordinator ? labels.coordinator : senderKind === "employee" ? labels.employee : t(`message_${senderKind}`))
-      const clock = h("time", { dateTime: new Date(createdAt).toISOString(), title: fullTime.format(createdAt) }, time.format(createdAt))
+       const name = senderName ?? (coordinator ? labels.coordinator : senderKind === "employee" ? labels.employee : t(`message_${senderKind}`))
+       const clock = h("time", { dateTime: new Date(createdAt).toISOString(), title: fullTime.format(createdAt) }, time.format(createdAt))
+       if (kind === "system" && message.notice === "silent" && senderName) {
+         return h("li", { key: message.id, className: "bureau-room-system-message" }, t("message_silent", { name: senderName, report: labels.report }), " ", clock)
+       }
       const text = splitRoomMentions(message, peopleNames).map(({ text, mention }, index) =>
         mention ? h("mark", { key: index, className: "bureau-room-mention" }, text) : text)
       if (kind === "system") return h("li", { key: message.id, className: "bureau-room-system-message" }, text, " ", clock)

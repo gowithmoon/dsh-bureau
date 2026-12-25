@@ -119,6 +119,7 @@
     "message_user": "用户",
     "messageUserAvatar": "我",
     "message_system": "系统",
+    "message_silent": "{name}本轮结束但没有{report}。",
     "message_error": "出错",
     "messageDeletedAuthor": "（已删除）",
     "messageDraft": "消息内容",

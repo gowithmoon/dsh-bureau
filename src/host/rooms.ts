@@ -46,7 +46,7 @@ function integer(value: unknown, fallback: number, min: number, max: number) {
 }
 interface MessageInput { content?: unknown; mentions?: unknown; kind?: unknown }
 export type RoomWake = {
-  room: Room; target: string; reason: RoomWakeTarget["reason"] | "error"
+  room: Room; target: string; reason: RoomWakeTarget["reason"] | "error" | "silent"
   author: Pick<RoomMessage, "senderKind" | "senderName">
 }
 export type { WakeWarning } from "../shared/rooms.js"
@@ -184,6 +184,7 @@ export function createRooms(deps: Dependencies) {
     await memberHistory(deps.storage).put(binding.sessionId, true)
     await cursors.delete(cursorKey(binding.roomId, bindingKey(binding)))
     await sessions.delete(bindingKey(binding))
+    deps.messages.taskWakeOrigins.forgetSession(binding.sessionId)
     deps.onTaskRemoved?.(binding.sessionId)
     deps.onSessionRolesChange?.()
   }
@@ -375,6 +376,21 @@ export function createRooms(deps: Dependencies) {
     },
     notifyTaskError: (roomId: string, employeeId: string, reason: "session_unavailable") =>
       membership(async () => saveTaskError(roomId, employeeId, reason)).then(result => result && scheduleDelivery(result)),
+    taskSignal: deps.messages.taskSignal,
+    taskWakeOrigins: deps.messages.taskWakeOrigins,
+    notifyTaskSilence: (sessionId: string, roomId: string, employeeId: string, describe: (name: string) => string) => membership(async () => {
+      if (!dispatchAllowed(roomId, employeeId)) return
+      const binding = await verifiedTask(taskRecords().find(row => row.sessionId === sessionId))
+      if (binding?.roomId !== roomId || binding.employeeId !== employeeId) return
+      const room = find(roomId)
+      const name = employees.get(employeeId)!.name
+      const request: RoomWake = { room, target: "coordinator", reason: "silent", author: { senderKind: "system", senderName: name } }
+      const saved = deps.messages.appendSilent(roomId, employeeId, { senderKind: "system", senderName: name, mentions: [], content: describe(name) },
+        deps.wake ? [request] : [])
+      if (!saved) return
+      deps.onChange?.(roomId)
+      return { saved, requests: [request] }
+    }).then(result => result && scheduleDelivery(result)),
     notifyTaskTurnFailure: (sessionId: string, turn: number, code: unknown) => membership(async () => {
       const binding = await verifiedTask(taskRecords().find(row => row.sessionId === sessionId))
       if (binding?.sessionId !== sessionId) return
@@ -465,6 +481,7 @@ export function createRooms(deps: Dependencies) {
         const key = bindingKey(existing)
         await memberHistory(deps.storage).put(existing.sessionId, true)
         await sessions.put(key, { roomId, employeeId, sessionId, initialSessionId: key })
+        deps.messages.taskWakeOrigins.forgetSession(existing.sessionId)
         deps.onTaskRemoved?.(existing.sessionId)
       } else {
         await sessions.put(sessionId, { roomId, employeeId, sessionId })
