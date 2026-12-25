@@ -83,7 +83,7 @@ test("reload restores the coordinator role on an already open native conversatio
   const register = vi.fn(() => release)
   const section = vi.fn(() => release)
   const ctx = { tools: { register }, systemPrompt: { section }, on: () => release }
-  const agent = { id: "owner", ctx }
+  const agent = { id: "owner", ctx, session: { header: { id: "owner", cwd: "/workspace" } } }
   const cleanup: (() => void)[] = []
   const inject = ((deps: string[], setup: (value: unknown) => void) => {
     if (!deps.includes("sessionQuery")) return

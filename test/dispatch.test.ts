@@ -156,7 +156,7 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   let attachingMember: ((agent: Agent) => Promise<void>) | undefined
   const bureau = createBureau({ storage: { ready: async () => true } }, {
     storage, async attachMember(agent, employeeId, task) {
-      await attachingMember?.(agent as Agent)
+      if (attachingMember) await attachingMember(agent as Agent)
       return member.attach(agent, employeeId, task)
     }, directory: async () => directory, async rooms() {
       const gate = startupGate
@@ -1002,6 +1002,8 @@ it("reports all turn outcomes and recovers the newest durable result once per co
     expect(status).not.toHaveProperty("turn")
     expect(status).not.toHaveProperty("activeTool")
   }
+  // Isolate passive inspection from the independently scheduled error wake.
+  await vi.waitFor(() => expect(f.owner.agent.followup).toHaveBeenCalledOnce())
   const events = await task.agent.session.readEvents()
   f.readNative.mockResolvedValue({ events })
   f.agents.delete(id)
