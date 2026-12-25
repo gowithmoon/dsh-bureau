@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { defaultLabels } from "../shared/coordinator.js"
+import type { MemberBackground } from "../shared/member-status.js"
 import type { createBureau } from "./bureau.js"
 import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import type { MemberAgent } from "./member-access.js"
@@ -30,7 +31,17 @@ function isConfirmedNativeLoss(error: unknown) {
     /^invalid seed event at index \d+: surface replace: start seq \d+ \(index \d+\) is after end seq \d+ \(index \d+\)$/.test(error.message)
   )
 }
+interface BackgroundRow { id: string; label?: string }
+interface Jobs { list(owner: string): readonly (BackgroundRow & { owner?: string; status: string })[] }
+interface Subagents { listDescendants(owner: string): Promise<readonly (BackgroundRow & { kind: string; activity?: string })[]> }
+const backgroundIdentity = ({ id, label }: BackgroundRow) => ({ id, ...(label !== undefined && { label }) })
+async function runningSubagents(ctx: TaskContext, id: string): Promise<MemberBackground["subagents"]> {
+  const subagents = ctx.get("subagents") as Subagents | undefined
+  const children = await subagents?.listDescendants(id).catch(() => []) ?? []
+  return children.filter(child => child.kind === "child" && child.activity === "running").map(backgroundIdentity)
+}
 interface TaskContext {
+  get(key: string): unknown
   inject(deps: string[], apply: (ctx: TaskContext) => void): unknown
   effect(acquire: () => () => void, label: string): unknown
   on(event: "agent/created" | "agent/disposed", callback: (event: { agent: SessionAgent }) => void | Promise<undefined>): unknown
@@ -53,7 +64,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
   let readWakeReceipt: ((id: string, sessionId: string) => Promise<boolean>) | undefined
-  const status = createTaskStatus()
+  let readStatus: ReturnType<typeof createTaskStatus>["read"] | undefined
   const handedOff = new Map<string, string>()
   host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const coordinators = coordinatorBindings(bureau.storage)
@@ -69,6 +80,29 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const tasks = new WeakMap<SessionAgent["session"], Task>()
     const rounds = new WeakMap<SessionAgent["session"], Round>()
     let live = true
+    const coldReads = new Map<string, Promise<readonly NativeEvent[]>>()
+    let readingCold: Promise<unknown> = Promise.resolve()
+    function readCold(id: string) {
+      const pending = coldReads.get(id)
+      if (pending) return pending
+      // DSH's JSONL backend reads the whole log even with a ranged read.
+      // Serialize cold history reads, and share a session's concurrent requests.
+      const reading = readingCold.then(async () => {
+        if (!live) throw new Error("Task host is unavailable")
+        return (await ctx.sessionQuery.readSession(id)).events
+      }).finally(() => coldReads.delete(id))
+      readingCold = reading.catch(() => {})
+      coldReads.set(id, reading)
+      return reading
+    }
+    const status = createTaskStatus(readCold)
+    readStatus = async (id, diagnostics = true) => {
+      if (!diagnostics) return status.read(id, false)
+      const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(ctx, id)])
+      const jobs = ctx.get("jobs") as Jobs | undefined
+      return { ...snapshot, background: { subagents,
+        jobs: (jobs?.list(id) ?? []).filter(job => job.owner === id && job.status === "running").map(backgroundIdentity) } }
+    }
     readWakeReceipt = async (id, sessionId) => {
       if (handedOff.get(id) === sessionId) return true
       const agent = ctx.agents.list().find(item => item.id === sessionId && item.session.header.id === sessionId && !unavailable.has(item))
@@ -83,8 +117,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (previous && previous.until > now) return previous.result
       coldReceipts.delete(key)
       if (coldReceipts.size >= 256) coldReceipts.delete(coldReceipts.keys().next().value!)
-      const receipt = { until: Infinity, result: Promise.resolve().then(() => ctx.sessionQuery.readSession(sessionId))
-        .then(({ events }) => hasWakeReceipt(events, id)).catch(() => false)
+      const receipt = { until: Infinity, result: readCold(sessionId)
+        .then(events => hasWakeReceipt(events, id)).catch(() => false)
         .finally(() => { receipt.until = Date.now() + 15_000 }) }
       coldReceipts.set(key, receipt)
       return receipt.result
@@ -353,6 +387,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         deliver = undefined
         releaseSession = undefined
         readWakeReceipt = undefined
+        readStatus = undefined
         coldReceipts.clear()
         handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
@@ -360,7 +395,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     }, "bureau: task session lifecycle")
   })
   return {
-    status: status.read,
+    status: (id: string, diagnostics?: boolean) => readStatus?.(id, diagnostics) ?? Promise.resolve({ running: false }),
     wasWakeHandedOff: (wakeId: string, sessionId: string) => readWakeReceipt?.(wakeId, sessionId) ?? false,
     wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
     release: (id: string) => releaseSession?.(id),

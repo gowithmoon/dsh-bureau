@@ -112,8 +112,11 @@ async function fixture(language: () => "zh" | "en" = () => "zh") {
   })
   let disposeTask: () => void
   const readNative = vi.fn(async (_id: string): Promise<{ events: Awaited<ReturnType<Agent["session"]["readEvents"]>> }> => ({ events: [] }))
+  const jobs = vi.fn((_owner: string): { id: string; owner?: string; label?: string; status: string }[] => [])
+  const subagents = vi.fn(async (_owner: string): Promise<{ id: string; kind: string; label?: string; activity?: string }[]> => [])
   const flush = vi.fn<Host["sessions"]["flush"]>(async () => true)
   const host: Host = {
+    get: key => key === "jobs" ? { list: jobs } : key === "subagents" ? { listDescendants: subagents } : undefined,
     inject: (_deps, apply) => apply(host), effect: acquire => { disposeTask = acquire(); cleanup.push(() => disposeTask()) },
     on: (event, callback) => { Object.assign(listeners, { [event]: callback }) },
     agents: { list: () => [...agents.values()].map(item => item.agent) },
@@ -131,7 +134,7 @@ async function fixture(language: () => "zh" | "en" = () => "zh") {
   const makeRooms = () => createRooms({ storage: state, directory, messages, onChange,
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
     isDirect: async id => id === "direct", workspaces: listWorkspaces,
-    wake: request => task.wake(request), onTaskRemoved: id => task.release(id), taskStatus: id => task.status(id),
+    wake: request => task.wake(request), onTaskRemoved: id => task.release(id), taskStatus: (id, diagnostics) => task.status(id, diagnostics),
     wasWakeHandedOff: (id, sessionId) => task.wasWakeHandedOff(id, sessionId),
   })
   let rooms = makeRooms()
@@ -151,7 +154,7 @@ async function fixture(language: () => "zh" | "en" = () => "zh") {
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces,
+  return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces, jobs, subagents,
     atDeletion(callback: () => void) { deletionReached = callback },
     failNextBindingWrite() { failBindingWrite = true },
     failNextBindingDelete() { failBindingDelete = true },
@@ -520,7 +523,7 @@ it("lets a coordinator inspect an unstarted participant without opening a native
   const tool = f.owner.tools.get("bureau_member_status")!
   expect(JSON.parse(await tool.execute({ roomId: f.room.id }, { agent: f.owner.agent }))).toEqual({
     roomId: f.room.id,
-    members: [{ employeeId: f.employeeId, name: "Lin", disabled: false, state: "not_started", queuedWakes: 0 }],
+    members: [{ employeeId: f.employeeId, name: "Lin", disabled: false, state: "not_started", queuedWakes: 0, background: { jobs: [], subagents: [] } }],
   })
   expect(f.create).not.toHaveBeenCalled()
   expect(f.resolve).not.toHaveBeenCalled()
@@ -575,7 +578,7 @@ it("counts only undelivered wake batches for this room and participant and treat
     ] })
     expect(f.resolve).not.toHaveBeenCalled()
     expect(f.create).not.toHaveBeenCalled()
-    expect(f.readNative).not.toHaveBeenCalled()
+    expect(f.readNative).toHaveBeenCalledExactlyOnceWith("unloaded-lin")
   } finally { vi.useRealTimers() }
 })
 
@@ -615,6 +618,221 @@ it("reports a running turn and matches concurrent approval decisions by request 
   await expect(f.rooms.readRoom("owner", f.room.id, {})).resolves.toMatchObject({ messages: [
     { content: "Begin" }, { content: "Keep this queued" },
   ] })
+})
+
+it("reports timestamped model output, active tool calls and their matching results", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const task = f.agents.get(f.create.mock.calls[0]![0].sessionId)!
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const at = Date.now() - 5000
+  const emit = (type: string, offset: number, data: object) => f.listeners["session/event"]?.(
+    task.agent.session, task.append({ type, time: at + offset, data: { turn: 1, step: 0, ...data } }))
+  task.agent.status = "running"
+  emit("turn/start", 0, {})
+  emit("step/start", 10, {})
+  expect(await query()).toMatchObject({ lastActivity: { at: at + 10, kind: "model" } })
+  emit("assistant/message", 100, { message: { content: [{ type: "reasoning", text: "hidden" }, { type: "text", text: "Checking tests" }] } })
+  expect(await query()).toMatchObject({ lastActivity: { at: at + 100, kind: "model" },
+    lastOutput: { text: "Checking tests", truncated: false, at: at + 100 } })
+  emit("tool/call", 200, { name: "read", arguments: "{}", callId: "first" })
+  emit("tool/call", 300, { name: "bash", arguments: "x".repeat(501), callId: "second" })
+  const started = await query()
+  expect(started).toMatchObject({ lastActivity: { at: at + 300, kind: "tool_call" },
+    activeTool: { name: "bash", arguments: "x".repeat(500), argumentsTruncated: true } })
+  expect(started.activeTool.runningMs).toBeGreaterThanOrEqual(4700)
+  expect(started.activeTool.runningMs).toBeLessThanOrEqual(Date.now() - at - 300)
+  emit("approval/asked", 400, { id: "approval", toolName: "bash" })
+  expect(await query()).toMatchObject({ lastActivity: { at: at + 400, kind: "approval" } })
+  emit("approval/decided", 500, { id: "approval", outcome: "allowed-once" })
+  expect(await query()).toMatchObject({ lastActivity: { at: at + 500, kind: "approval" } })
+  emit("tool/result", 600, { message: { toolCallId: "second", content: [{ type: "text", text: "o".repeat(2001) }] } })
+  expect(await query()).toMatchObject({ lastActivity: { at: at + 600, kind: "tool_result" },
+    activeTool: { name: "read", arguments: "{}", argumentsTruncated: false },
+    lastOutput: { text: "o".repeat(2000), truncated: true, at: at + 600 } })
+  emit("tool/result", 700, { message: { toolCallId: "first", content: [{ type: "text", text: "o".repeat(2000) }] } })
+  expect(await query()).toMatchObject({ lastOutput: { text: "o".repeat(2000), truncated: false, at: at + 700 } })
+  expect(await query()).not.toHaveProperty("activeTool")
+})
+
+it("reports all turn outcomes and recovers the newest durable result once per cold session", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const id = f.create.mock.calls[0]![0].sessionId
+  const task = f.agents.get(id)!
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const at = Date.now() - 5000
+  let turn = 0
+  for (const [kind, outcome] of [["completed", "completed"], ["error", "error"], ["max-tokens", "other"], ["aborted", "stopped"]]) {
+    const startedAt = at + ++turn * 100
+    const endedAt = startedAt + 50
+    task.agent.status = "running"
+    f.listeners["session/event"]?.(task.agent.session, task.append({ type: "turn/start", time: startedAt, data: { turn } }))
+    const reason = { kind, ...(kind === "aborted" && { reason: { kind: "user" } }) }
+    f.listeners["session/event"]?.(task.agent.session, task.append({ type: "turn/end", time: endedAt, data: { turn, reason } }))
+    f.idle(task.agent)
+    const status = await query()
+    expect(status).toMatchObject({ state: "idle", lastTurn: { endedAt, outcome } })
+    expect(status).not.toHaveProperty("turn")
+    expect(status).not.toHaveProperty("activeTool")
+  }
+  const events = await task.agent.session.readEvents()
+  f.readNative.mockResolvedValue({ events })
+  f.agents.delete(id)
+  f.restart()
+  f.resolve.mockClear(); f.create.mockClear(); f.flush.mockClear(); f.onChange.mockClear()
+  const expected = { state: "idle", queuedWakes: 0, lastTurn: { endedAt: at + 450, outcome: "stopped" } }
+  const first = await Promise.all([query(), query()])
+  for (const status of first) expect(status).toMatchObject(expected)
+  expect(await query()).toMatchObject(expected)
+  expect(f.readNative).toHaveBeenCalledExactlyOnceWith(id)
+  expect(f.resolve).not.toHaveBeenCalled()
+  expect(f.create).not.toHaveBeenCalled()
+  expect(f.flush).not.toHaveBeenCalled()
+  expect(f.onChange).not.toHaveBeenCalled()
+
+  await f.listeners["agent/created"]?.({ agent: task.agent })
+  const endedAt = at + 600
+  f.listeners["session/event"]?.(task.agent.session, task.append({ type: "turn/end", time: endedAt, data: { turn: 5, reason: { kind: "completed" } } }))
+  await f.listeners["agent/disposed"]?.({ agent: task.agent })
+  expect(await query()).toMatchObject({ lastTurn: { endedAt, outcome: "completed" } })
+  expect(f.readNative).toHaveBeenCalledExactlyOnceWith(id)
+})
+
+it.each([
+  { kind: "aborted", reason: { kind: "user" }, outcome: "stopped" },
+  { kind: "completed", outcome: "completed" },
+])("uses the same diagnostics after an output-free $outcome turn while loaded, cold, and reattached", async ({ outcome, ...reason }) => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const id = f.create.mock.calls[0]![0].sessionId
+  const task = f.agents.get(id)!
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const at = Date.now() - 5000
+  const emit = (type: string, offset: number, data: object) => f.listeners["session/event"]?.(
+    task.agent.session, task.append({ type, time: at + offset, data }))
+  task.agent.status = "running"
+  emit("turn/start", 0, { turn: 1 })
+  emit("assistant/message", 100, { turn: 1, step: 0, message: { content: [{ type: "text", text: "Previous output" }] } })
+  emit("turn/end", 200, { turn: 1, reason: { kind: "completed" } })
+  f.idle(task.agent)
+  expect(await query()).toMatchObject({ state: "idle", lastActivity: { at: at + 100, kind: "model" },
+    lastOutput: { text: "Previous output", truncated: false, at: at + 100 }, lastTurn: { endedAt: at + 200, outcome: "completed" } })
+
+  task.agent.status = "running"
+  emit("turn/start", 300, { turn: 2 })
+  const running = await query()
+  expect(running).toMatchObject({ state: "working", turn: { startedAt: at + 300 },
+    lastTurn: { endedAt: at + 200, outcome: "completed" } })
+  emit("turn/end", 400, { turn: 2, reason })
+  f.idle(task.agent)
+  const warm = await query()
+  expect(warm).toMatchObject({ state: "idle", lastTurn: { endedAt: at + 400, outcome } })
+
+  f.readNative.mockResolvedValue({ events: await task.agent.session.readEvents() })
+  f.agents.delete(id)
+  f.restart()
+  f.resolve.mockClear()
+  expect(await query()).toEqual(warm)
+  expect(f.readNative).toHaveBeenCalledExactlyOnceWith(id)
+  expect(f.resolve).not.toHaveBeenCalled()
+  for (const status of [warm, running]) {
+    expect(status).not.toHaveProperty("lastActivity")
+    expect(status).not.toHaveProperty("lastOutput")
+  }
+
+  f.agents.set(id, task)
+  await f.listeners["agent/created"]?.({ agent: task.agent })
+  expect(await query()).toEqual(warm)
+  expect(f.readNative).toHaveBeenCalledExactlyOnceWith(id)
+})
+
+it("reports only this session's running background jobs and subagents even when the turn has ended", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const id = f.create.mock.calls[0]![0].sessionId
+  f.jobs.mockReturnValueOnce([
+    { id: "build", owner: id, status: "running", label: "Build" },
+    { id: "test", owner: id, status: "running" },
+    { id: "finished", owner: id, status: "completed" },
+    { id: "stopping", owner: id, status: "stopping" },
+    { id: "foreign", owner: "other", status: "running" },
+    { id: "unowned", status: "running" },
+  ])
+  f.subagents.mockResolvedValueOnce([
+    { id: "review", kind: "child", activity: "running", label: "Review" },
+    { id: "probe", kind: "child", activity: "running" },
+    { id: "done", kind: "child", activity: "inactive" },
+    { id: "unavailable", kind: "diagnostic" },
+  ])
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const reading = await query()
+  expect(reading.state).toBe("idle")
+  expect(reading.background).toEqual({ jobs: [{ id: "build", label: "Build" }, { id: "test" }],
+    subagents: [{ id: "review", label: "Review" }, { id: "probe" }] })
+  expect(f.jobs).toHaveBeenCalledExactlyOnceWith(id)
+  expect(f.subagents).toHaveBeenCalledExactlyOnceWith(id)
+  expect((await query()).background).toEqual({ jobs: [], subagents: [] })
+})
+
+it("stops reporting a finished subagent on the next query of its unloaded parent", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  const sessionId = "unloaded-lin"
+  await f.rooms.bindRoomSession(f.room.id, f.employeeId, sessionId)
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const child = { id: "review", kind: "child", label: "Review" }
+  f.subagents.mockResolvedValue([{ ...child, activity: "running" }])
+  vi.useFakeTimers({ toFake: ["Date"] })
+  try {
+    expect(await query()).toMatchObject({ state: "idle", background: { subagents: [{ id: "review", label: "Review" }] } })
+    f.subagents.mockResolvedValue([{ ...child, activity: "inactive" }])
+    expect(await query()).toMatchObject({ state: "idle", background: { subagents: [] } })
+    expect(f.readNative).toHaveBeenCalledExactlyOnceWith(sessionId)
+    expect(f.resolve).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.flush).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
+
+it("does not repeatedly open an unavailable cold log, but recovers after a bounded retry delay", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  const sessionId = "unloaded-lin"
+  await f.rooms.bindRoomSession(f.room.id, f.employeeId, sessionId)
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const now = Date.now()
+  f.readNative.mockRejectedValueOnce(new Error("Temporarily unavailable"))
+  f.readNative.mockResolvedValue({ events: [
+    { type: "turn/start", seq: 0, time: now - 100, data: { turn: 1 } },
+    { type: "turn/end", seq: 1, time: now, data: { turn: 1, reason: { kind: "completed" } } },
+  ] })
+  vi.useFakeTimers({ toFake: ["Date"] })
+  try {
+    expect(await query()).toMatchObject({ state: "idle" })
+    expect(await query()).not.toHaveProperty("lastTurn")
+    expect(f.readNative).toHaveBeenCalledExactlyOnceWith(sessionId)
+    vi.setSystemTime(now + 15_100)
+    expect(await query()).toMatchObject({ state: "idle", lastTurn: { endedAt: now, outcome: "completed" } })
+    expect(f.readNative).toHaveBeenCalledTimes(2)
+    expect(f.resolve).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
 })
 
 it("does not count a wake already handed to DSH while the delivery checkpoint is pending", async () => {
