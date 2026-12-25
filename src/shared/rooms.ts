@@ -1,3 +1,5 @@
+import type { MemberStatus } from "./member-status.js"
+
 export const roomsPath = "/api/bureau/rooms"
 export const roomEventsPath = `${roomsPath}/events`
 export const sessionProgressPath = `${roomsPath}/session-progress`
@@ -29,6 +31,15 @@ export interface RoomDetails {
   progress: ProgressCard | null
   wakeWarnings?: { target: string; code: WakeWarning }[]
 }
+
+export type RoomMemberSummary = Pick<MemberStatus, "employeeId" | "sessionId" | "disabled" | "state" | "queuedWakes"> & {
+  startedAt?: number
+  pendingApprovalToolName?: string
+  pendingApprovalAskedAt?: number
+}
+export type WebRoomDetails = RoomDetails & { memberStatus: RoomMemberSummary[] }
+export type WebRoomListItem = RoomListItem & { hasPendingApproval: boolean }
+
 export type WakeWarning = "wake_failed" | "session_unavailable"
 export const progressStatuses = ["pending", "running", "done", "blocked", "failed"] as const
 export type ProgressStatus = typeof progressStatuses[number]
@@ -46,6 +57,7 @@ export interface RoomMessage {
   senderKind: "user" | "coordinator" | "employee" | "system"
   senderEmployeeId?: string; senderName?: string; senderTitle?: string; senderDeleted?: boolean
   kind: "text" | "report" | "system" | "error"
+  notice?: "silent"
   content: string; mentions: string[]
 }
 export interface MessagePage { messages: RoomMessage[]; nextAfterSeq: number; hasMore: boolean }

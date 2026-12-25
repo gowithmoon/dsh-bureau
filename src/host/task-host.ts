@@ -1,22 +1,24 @@
 import { randomUUID } from "node:crypto"
 import { defaultLabels } from "../shared/coordinator.js"
+import type { MemberBackground } from "../shared/member-status.js"
 import type { createBureau } from "./bureau.js"
 import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import type { MemberAgent } from "./member-access.js"
 import { installRoomTools } from "./room-tools.js"
 import type { RoomWake, WakeWarning } from "./rooms.js"
+import { silentText, type BureauLanguage } from "./silent-text.js"
+import { createTaskStatus, type NativeEvent } from "./task-status.js"
 
 type Bureau = ReturnType<typeof createBureau>
 interface SessionAgent extends MemberAgent {
-  session: { header: { id: string; cwd?: string }; readEvents(): Promise<readonly NativeEvent[]> }
+  session: { header: { id: string; cwd?: string }; readonly seq: number; readEvents(from?: number, to?: number): Promise<readonly NativeEvent[]> }
   readonly status: "idle" | "running"
   ctx: MemberAgent["ctx"] & { tools: { register(options: object): () => void } }
   followup(message: { id: string; role: "user"; source: { kind: "user" }; content: { type: "text"; text: string }[] }): void
 }
-interface NativeEvent { type: string; data: unknown }
 function hasWakeReceipt(events: readonly NativeEvent[], id: string) {
   return events.some(event => event.type === "agent/inbox/spliced" &&
-    (event.data as { inserted: { id: string }[] }).inserted.some(item => item.id === id))
+    (event.data as { inserted?: { id: string }[] } | null)?.inserted?.some(item => item.id === id))
 }
 function isConfirmedNativeLoss(error: unknown) {
   const code = (error as { code?: string } | null)?.code
@@ -29,15 +31,43 @@ function isConfirmedNativeLoss(error: unknown) {
     /^invalid seed event at index \d+: surface replace: start seq \d+ \(index \d+\) is after end seq \d+ \(index \d+\)$/.test(error.message)
   )
 }
+interface BackgroundRow { id: string; label?: string }
+interface Jobs { list(owner: string): readonly (BackgroundRow & { owner?: string; status: string })[] }
+interface SubagentRun { runId: string; parentSessionId: string; id: string; local: boolean }
+interface Subagents { listDescendants(owner: string): Promise<readonly (BackgroundRow & {
+  kind: string; activity?: string; mode?: string; parentId?: string
+})[]> }
+const backgroundIdentity = ({ id, label }: BackgroundRow) => ({ id, ...(label !== undefined && { label }) })
+async function runningSubagents(ctx: TaskContext, id: string, externalRuns: ReadonlyMap<string, SubagentRun>): Promise<MemberBackground["subagents"]> {
+  const subagents = ctx.get("subagents") as Subagents | undefined
+  const children = await subagents?.listDescendants(id).catch(() => []) ?? []
+  const catalog = new Map(children.filter(child => child.kind === "child").map(child => [child.id, child]))
+  const running = new Map<string, BackgroundRow>()
+  for (const child of catalog.values()) {
+    if (child.mode !== "external" && child.activity === "running") running.set(child.id, backgroundIdentity(child))
+  }
+  for (const run of externalRuns.values()) {
+    const parent = catalog.get(run.parentSessionId)
+    if (run.parentSessionId !== id && !parent) continue
+    const child = catalog.get(run.id)
+    if (child && child.parentId !== run.parentSessionId) continue
+    running.set(run.id, backgroundIdentity(child ?? run))
+  }
+  return [...running.values()]
+}
 interface TaskContext {
+  get(key: string): unknown
   inject(deps: string[], apply: (ctx: TaskContext) => void): unknown
   effect(acquire: () => () => void, label: string): unknown
   on(event: "agent/created" | "agent/disposed", callback: (event: { agent: SessionAgent }) => void | Promise<undefined>): unknown
   on(event: "agent/status", callback: (event: { agent: SessionAgent; status: SessionAgent["status"] }) => void): unknown
+  on(event: "agent/inbox/claimed", callback: (event: { agent: SessionAgent; message: { id: string }; turn: number }) => void): unknown
+  on(event: "agent/inbox/discarded", callback: (event: { agent: SessionAgent; message: { id: string } }) => void): unknown
+  on(event: "subagent/start" | "subagent/end", callback: (event: SubagentRun) => void): unknown
   on(event: "session/event", callback: (session: SessionAgent["session"], event: NativeEvent) => void): unknown
   sessions: { flush(session: SessionAgent["session"]): Promise<boolean> }
   agents: { list(): readonly SessionAgent[] }
-  sessionQuery: { readSession(id: string): Promise<unknown> }
+  sessionQuery: { readSession(id: string): Promise<{ events: readonly NativeEvent[] }> }
   sessionController: {
     create(input: { workspaceId: string; sessionId: string }): Promise<{ sessionId: string; agentPreset?: string }>
     resolveAgent(id: string): Promise<{ agent: SessionAgent } | { error: unknown }>
@@ -45,10 +75,17 @@ interface TaskContext {
   workspaceRegistry: { list(): readonly { id: string; path: string }[] }
 }
 
-export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau) {
+export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau, options: {
+  language?: () => BureauLanguage | undefined
+  memberStatusChanged?: (roomId: string) => void
+} = {}) {
+  const { language, memberStatusChanged } = options
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
+  let readWakeReceipt: ((id: string, sessionId: string) => Promise<boolean>) | undefined
+  let readStatus: ReturnType<typeof createTaskStatus>["read"] | undefined
+  const handedOff = new Map<string, string>()
   host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const coordinators = coordinatorBindings(bureau.storage)
     const labels = coordinatorLabels(bureau.storage)
@@ -56,23 +93,116 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const attached = new Map<SessionAgent, { member(): void; room(): void }>()
     const unavailable = new WeakSet<SessionAgent>()
     const draining = new Map<string, Promise<Result>>()
+    const coldReceipts = new Map<string, { until: number; result: Promise<boolean> }>()
+    type Rooms = Awaited<ReturnType<Bureau["rooms"]>>
+    type Task = { rooms: Rooms; roomId: string; employeeId: string }
+    type Round = { turn: number; started: boolean; signal: number }
+    const tasks = new WeakMap<SessionAgent["session"], Task>()
+    const rounds = new WeakMap<SessionAgent["session"], Round>()
+    const pendingScopes = new WeakMap<SessionAgent["session"], SessionAgent>()
+    // External providers do not have a local Session, so the catalog cannot
+    // determine their activity. Keep only the currently observed run epochs.
+    const externalRuns = new Map<string, SubagentRun>()
+    let observingRooms: Rooms | undefined
     let live = true
+    async function openRooms() {
+      const rooms = await bureau.rooms()
+      if (live) observingRooms = rooms
+      return rooms
+    }
+    function provenanceTask(session: SessionAgent["session"]): Task | undefined {
+      const attached = tasks.get(session)
+      if (attached) return attached
+      const agent = pendingScopes.get(session)
+      if (!agent || unavailable.has(agent) || agent.id !== session.header.id) return
+      const rooms = observingRooms
+      const binding = rooms?.taskScopeSnapshot(session.header.id, session.header.cwd)
+      if (rooms && binding) return { rooms, roomId: binding.roomId, employeeId: binding.employeeId }
+    }
+    const coldReads = new Map<string, { until: number; result: Promise<readonly NativeEvent[]> }>()
+    let readingCold: Promise<unknown> = Promise.resolve()
+    function readCold(id: string) {
+      const now = Date.now()
+      const pending = coldReads.get(id)
+      if (pending && now < pending.until) return pending.result
+      for (const [key, read] of coldReads) if (read.until <= now) coldReads.delete(key)
+      // DSH's JSONL backend reads the whole log even with a ranged read.
+      // Serialize reads and share both in-flight reads and the failure cooldown
+      // across all consumers. A cache hit does not extend the cooldown.
+      const read = { until: Infinity, result: readingCold.then(async () => {
+        if (!live) throw new Error("Task host is unavailable")
+        return (await ctx.sessionQuery.readSession(id)).events
+      }).then(events => {
+        coldReads.delete(id)
+        return events
+      }, error => {
+        read.until = Date.now() + 15_000
+        throw error
+      }) }
+      readingCold = read.result.catch(() => {})
+      coldReads.set(id, read)
+      return read.result
+    }
+    const status = createTaskStatus(readCold)
+    readStatus = async (id, diagnostics = true) => {
+      if (!diagnostics) return status.read(id, false)
+      const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(ctx, id, externalRuns)])
+      const jobs = ctx.get("jobs") as Jobs | undefined
+      return { ...snapshot, background: { subagents,
+        jobs: (jobs?.list(id) ?? []).filter(job => job.owner === id && job.status === "running").map(backgroundIdentity) } }
+    }
+    readWakeReceipt = async (id, sessionId) => {
+      if (handedOff.get(id) === sessionId) return true
+      const agent = ctx.agents.list().find(item => item.id === sessionId && item.session.header.id === sessionId && !unavailable.has(item))
+      if (agent) return hasWakeReceipt(await agent.session.readEvents().catch(() => []), id)
+
+      // An unacknowledged claim can survive the process. The read-only DSH
+      // query replays the whole cold log, so only ambiguous claims reach it.
+      // Cache confirmed reads; readCold owns the shared failure cooldown.
+      const key = JSON.stringify([sessionId, id])
+      const now = Date.now()
+      const previous = coldReceipts.get(key)
+      if (previous && previous.until > now) return previous.result
+      coldReceipts.delete(key)
+      if (coldReceipts.size >= 256) coldReceipts.delete(coldReceipts.keys().next().value!)
+      const receipt = { until: Infinity, result: readCold(sessionId)
+        .then(events => {
+          receipt.until = Date.now() + 15_000
+          return hasWakeReceipt(events, id)
+        }, () => {
+          if (coldReceipts.get(key) === receipt) coldReceipts.delete(key)
+          return false
+        }) }
+      coldReceipts.set(key, receipt)
+      return receipt.result
+    }
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
+      const roomId = tasks.get(agent.session)?.roomId
+      tasks.delete(agent.session)
+      rounds.delete(agent.session)
+      status.remove(agent.id, agent)
+      if (live && roomId) memberStatusChanged?.(roomId)
       const dispose = attached.get(agent)
       attached.delete(agent)
       dispose?.room(); dispose?.member()
     }
     releaseSession = id => {
-      for (const [agent, release] of attached) if (agent.id === id) release.room()
+      status.remove(id)
+      for (const [agent, release] of attached) if (agent.id === id) {
+        tasks.delete(agent.session)
+        rounds.delete(agent.session)
+        release.room()
+      }
     }
     function attach(agent: SessionAgent) {
       if (!live || unavailable.has(agent)) return Promise.resolve(false)
       if (attached.has(agent)) return Promise.resolve(true)
       const pending = attaching.get(agent)
       if (pending) return pending
+      pendingScopes.set(agent.session, agent)
       const task = (async () => {
-        const rooms = await bureau.rooms()
+        const rooms = await openRooms()
         const binding = await rooms.taskSession(agent.id)
         if (!binding && live && !unavailable.has(agent) && rooms.wasMember(agent.id)) {
           const member = await bureau.attachMember(agent)
@@ -91,8 +221,14 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             text: () => `Your task room id is ${binding.roomId}.` }))
         } catch (error) { for (const dispose of disposers.reverse()) dispose(); disposeMember(); throw error }
         attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
+        tasks.set(agent.session, { rooms, roomId: binding.roomId, employeeId: binding.employeeId })
+        status.add(agent)
+        if (agent.status === "running") memberStatusChanged?.(binding.roomId)
         return true
-      })().finally(() => { attaching.delete(agent) })
+      })().finally(() => {
+        attaching.delete(agent)
+        if (pendingScopes.get(agent.session) === agent) pendingScopes.delete(agent.session)
+      })
       attaching.set(agent, task)
       return task
     }
@@ -147,9 +283,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
       const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
+      const cancel = () => rooms.cancelWake(roomId, target)
       if (!live) return "session_unavailable"
       if (!wakes.next(roomId, target)) return
-      if (!await rooms.canDispatch(roomId, employeeId)) { wakes.cancel(roomId, target); return "skipped" }
+      if (!await rooms.canDispatch(roomId, employeeId)) { cancel(); return "skipped" }
       const { room } = await rooms.details(roomId)
       let agent: SessionAgent
       let sessionId = room.ownerSessionId
@@ -170,16 +307,16 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       } catch {
         if (!live) return restoreFailure
         if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
+          if (live) cancel()
           return "skipped"
         }
         if (employeeId !== undefined && live) await rooms.notifyTaskError(roomId, employeeId, "session_unavailable")
         return restoreFailure
       }
       while (live) {
-        const names = { ...defaultLabels.zh, ...await labels.read() }
+        const overrides = await labels.read()
         if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
+          if (live) cancel()
           return "skipped"
         }
         if (!live) return "session_unavailable"
@@ -193,24 +330,37 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         const received = batch.claimed && hasWakeReceipt(await agent.session.readEvents(), batch.id)
         if (!live) return "session_unavailable"
         if (unavailable.has(agent)) return restoreFailure
+        if (received) handedOff.set(batch.id, sessionId)
         if (!received) {
-          const sender = batch.senderName ?? (batch.senderKind === "coordinator" ? names.coordinator : "用户")
-          const cause = { mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[batch.reason]
-          const text = `${sender}在${names.room}「${room.title}」${cause}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
           const handoff = await rooms.dispatchWake(roomId, target, () => {
             if (!live) return "session_unavailable"
             if (unavailable.has(agent)) return restoreFailure
             if (agent.status === "running") return "deferred"
+            // An unclaimed batch may have merged new intents while we waited
+            // for the room mutation queue; render the version being claimed.
+            const current = wakes.next(roomId, target)
+            if (current?.id !== batch.id || current.sessionId !== sessionId) return "retry"
+            const names = { ...defaultLabels.zh, ...overrides }
+            const sender = current.senderName ?? (current.senderKind === "coordinator" ? names.coordinator : "用户")
+            const text = current.reason === "silent" ? silentText(language?.(), overrides).wake(sender, room.title, room.id, !!current.multipleSilent) :
+              `${sender}在${names.room}「${room.title}」${{ mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[current.reason]}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
             wakes.claim(batch.id)
+            // followup can start the driver synchronously. The exact ID must be
+            // available before the claim, and survive native enqueue + restart.
+            if (employeeId !== undefined) rooms.taskWakeOrigins.remember(batch.id, sessionId)
             agent.followup({ id: batch.id, role: "user", source: { kind: "user" }, content: [{ type: "text", text }] })
+            handedOff.set(batch.id, sessionId)
             return "sent"
           })
           if (handoff === undefined) return "skipped"
           if (handoff === "deferred") return
+          if (handoff === "retry") continue
           if (handoff !== "sent") return handoff
         }
+        // A handed-off batch is no longer pending, even before the flush completes.
+        if (live && employeeId !== undefined) memberStatusChanged?.(roomId)
         if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
-        if (live) { wakes.acknowledge(batch.id); rooms.clearWakeWarning(roomId, target) }
+        if (live) { wakes.acknowledge(batch.id); handedOff.delete(batch.id); rooms.clearWakeWarning(roomId, target) }
       }
       return "session_unavailable"
     }
@@ -240,20 +390,71 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     })
     ctx.on("agent/created", async ({ agent }) => { await attachOnLifecycle(agent); return undefined })
     ctx.on("agent/disposed", ({ agent }) => { detach(agent) })
+    ctx.on("subagent/start", ({ runId, parentSessionId, id, local }) => {
+      if (live && !local) externalRuns.set(runId, { runId, parentSessionId, id, local })
+    })
+    ctx.on("subagent/end", ({ runId }) => { externalRuns.delete(runId) })
     const recoverSoon = (sessionId: string) => {
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
+    ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {
+      if (!live || unavailable.has(agent) || agent.id !== agent.session.header.id) return
+      const task = provenanceTask(agent.session)
+      const round = rounds.get(agent.session)
+      if (task && round?.turn === turn && !round.started)
+        task.rooms.taskWakeOrigins.claim(agent.id, turn, message.id, round.signal)
+    })
+    ctx.on("agent/inbox/discarded", ({ agent, message }) => {
+      if (live && !unavailable.has(agent)) provenanceTask(agent.session)?.rooms.taskWakeOrigins.forget(message.id, agent.id)
+    })
     // The turn boundary itself may precede driver quiescence; idle is the final gate.
     ctx.on("session/event", (session, event) => {
-      if (event.type !== "turn/end" || !live) return
+      if (!live) return
+      status.update(session, event)
+      const attached = tasks.get(session)
+      if (attached && (event.type === "turn/start" || event.type === "turn/end" || event.type === "approval/asked" || event.type === "approval/decided"))
+        memberStatusChanged?.(attached.roomId)
+      if (event.type !== "turn/start" && event.type !== "step/start" && event.type !== "turn/end") return
+      const task = attached ?? provenanceTask(session)
+      const data = event.data as { turn?: number; reason?: { kind?: string } } | null
+      const turn = data?.turn
+      if (event.type === "turn/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
+        task.rooms.taskWakeOrigins.start(session.header.id)
+        rounds.set(session, { turn, started: false, signal: task.rooms.taskSignal(task.roomId, task.employeeId) })
+      }
+      const round = rounds.get(session)
+      if (event.type === "step/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
+        if (round?.turn === turn) round.started = true
+        task.rooms.taskWakeOrigins.step(session.header.id, turn)
+      }
+      if (event.type !== "turn/end") return
       const sessionId = session.header.id
+      rounds.delete(session)
+      const claimed = task && typeof turn === "number" && Number.isSafeInteger(turn) && task.rooms.taskWakeOrigins.end(sessionId, turn)
+      if (task && claimed) {
+        const outcome = data?.reason?.kind
+        // Errors and stops can return an unopened claim to the native inbox;
+        // a completed or blocked turn cannot, even when no model step opened.
+        if (outcome === "completed" || outcome === "blocked") task.rooms.taskWakeOrigins.forget(claimed.wakeId, sessionId)
+        if (outcome === "completed" && task.rooms.taskSignal(task.roomId, task.employeeId) === claimed.signal) {
+          void labels.read().then(overrides => {
+            if (!live) return
+            return task.rooms.notifyTaskSilence(sessionId, task.roomId, task.employeeId, silentText(language?.(), overrides).message)
+          }).catch(() => { if (live) console.error("Bureau could not record a silent task turn", { sessionId }) })
+        }
+      }
       void bureau.handleTurnEnd(sessionId, event.data)
         .catch(() => { if (live) console.error("Bureau could not record task turn failure", { sessionId }) })
         .finally(() => recoverSoon(sessionId))
     })
-    ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") recoverSoon(agent.id) })
+    ctx.on("agent/status", ({ agent, status }) => {
+      if (!live) return
+      const roomId = tasks.get(agent.session)?.roomId
+      if (roomId) memberStatusChanged?.(roomId)
+      if (status === "idle") recoverSoon(agent.id)
+    })
     ctx.effect(() => {
-      void bureau.rooms().then(async () => {
+      void openRooms().then(async () => {
         if (!live) return
         await Promise.all(ctx.agents.list().map(attachOnLifecycle))
       })
@@ -263,11 +464,19 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         live = false
         deliver = undefined
         releaseSession = undefined
+        readWakeReceipt = undefined
+        readStatus = undefined
+        coldReads.clear()
+        coldReceipts.clear()
+        externalRuns.clear()
+        handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
       }
     }, "bureau: task session lifecycle")
   })
   return {
+    status: (id: string, diagnostics?: boolean) => readStatus?.(id, diagnostics) ?? Promise.resolve({ running: false }),
+    wasWakeHandedOff: (wakeId: string, sessionId: string) => readWakeReceipt?.(wakeId, sessionId) ?? false,
     wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
     release: (id: string) => releaseSession?.(id),
   }

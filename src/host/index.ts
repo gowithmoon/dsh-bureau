@@ -26,7 +26,7 @@ import { sessionRolesPath } from "../shared/session-roles.js"
 interface HostContext {
   effect(acquire: () => () => void | Promise<void>, label: string): unknown
   provide(name: "bureau", value: ReturnType<typeof createBureau>): unknown
-  get(name: "storageDomain" | "skills" | "mcpManager" | "workspaceRegistry"): unknown
+  get(name: "storageDomain" | "skills" | "mcpManager" | "workspaceRegistry" | "config"): unknown
   profileContext: { home: string }
   inject(deps: ["webServer"], apply: (ctx: WebContext) => void): unknown
   inject(...args: Parameters<Parameters<typeof installCoordinator>[0]["inject"]>): unknown
@@ -94,6 +94,8 @@ export function apply(ctx: HostContext): void {
       isCoordinator: async id => (await bindings.read()).some(item => item.sessionId === id),
       isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
       wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
+      taskStatus: (id, diagnostics) => task?.status(id, diagnostics),
+      wasWakeHandedOff: (id, sessionId) => task?.wasWakeHandedOff(id, sessionId) ?? false,
       onTaskRemoved: id => task?.release(id),
       onSessionRolesChange: events.sessionRolesChanged,
       async workspaces() {
@@ -134,7 +136,15 @@ export function apply(ctx: HostContext): void {
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau, events.sessionRolesChanged, labels)
   direct = installDirect(ctx, bureau.storage, member, events.sessionRolesChanged)
-  task = installTaskHost(ctx, bureau)
+  task = installTaskHost(ctx, bureau, {
+    memberStatusChanged: events.publish,
+    language() {
+      const config = ctx.get("config") as { resolveConfigByPackage(name: string): { preference?: { get(): string | undefined } } | undefined } | undefined
+      const preference = config?.resolveConfigByPackage("@deepseek-ai/dsh-client-locale")?.preference?.get()
+      // A browser-derived locale is not available to a background Host operation.
+      if (preference) return /^zh(?:-|$)/i.test(preference) ? "zh" : "en"
+    },
+  })
 
   ctx.inject(["webServer"], (web) => {
     web.effect(() => web.webServer.register({
