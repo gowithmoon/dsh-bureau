@@ -134,23 +134,23 @@ async function liveTail(session: StatusSession, cutoff: number, emit: (event: Na
 export function createTaskStatus(readCold: (id: string) => Promise<readonly NativeEvent[]>) {
   type Snapshot = ReturnType<typeof projection>
   type Entry = { agent: StatusAgent; state: Snapshot; seed?: Promise<void>; buffered: NativeEvent[] }
-  type Cold = { retryAt: number; state: Promise<Snapshot | undefined> }
+  type Cold = Promise<Snapshot | undefined>
   const sessions = new Map<string, Entry>()
   const cold = new Map<string, Cold>()
   function readUnloaded(id: string) {
     const cached = cold.get(id)
-    if (cached && Date.now() < cached.retryAt) return cached.state
-    const entry: Cold = { retryAt: Infinity, state: Promise.resolve().then(() => readCold(id)).then(events => {
+    if (cached) return cached
+    const entry: Cold = Promise.resolve().then(() => readCold(id)).then(events => {
       const state = projection()
       const boundary = recentBoundary(events, { ended: false })
       for (let i = Math.max(0, boundary); i < events.length; i++) state.apply(events[i]!)
       return state
     }).catch(() => {
-      entry.retryAt = Date.now() + 15_000
+      if (cold.get(id) === entry) cold.delete(id)
       return undefined
-    }) }
+    })
     cold.set(id, entry)
-    return entry.state
+    return entry
   }
   return {
     add(agent: StatusAgent) {
@@ -181,7 +181,7 @@ export function createTaskStatus(readCold: (id: string) => Promise<readonly Nati
       if (!agent) { sessions.delete(id); cold.delete(id) }
       else if (entry?.agent === agent) {
         sessions.delete(id)
-        cold.set(id, { retryAt: Infinity, state: Promise.resolve(entry.seed).then(() => entry.state) })
+        cold.set(id, Promise.resolve(entry.seed).then(() => entry.state))
       }
     },
     async read(id: string, diagnostics = true): Promise<TaskStatus> {
@@ -196,7 +196,7 @@ export function createTaskStatus(readCold: (id: string) => Promise<readonly Nati
         if (!diagnostics) return { running: false }
         const pending = readUnloaded(id)
         const state = await pending
-        if (sessions.has(id) || (cold.has(id) && cold.get(id)?.state !== pending)) continue
+        if (sessions.has(id) || (cold.has(id) && cold.get(id) !== pending)) continue
         return state?.read(false, diagnostics) ?? { running: false }
       }
     },

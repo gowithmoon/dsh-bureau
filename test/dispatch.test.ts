@@ -141,11 +141,12 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   const directory = createDirectory({ storage: state, skills: { list: async () => [{ name: "review", description: "Review a change" }] }, mcp: { list: async () => ["tracker"] },
     async onEmployeeDelete(id) { deletionReached?.(); await directs.removeEmployee(id); await rooms.removeEmployee(id) } })
   const onChange = vi.fn<(roomId: string) => void>(id => events?.publish(id))
+  const readReceipt = vi.fn((id: string, sessionId: string) => task.wasWakeHandedOff(id, sessionId))
   const makeRooms = () => createRooms({ storage: state, directory, messages, onChange,
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
     isDirect: async id => id === "direct", workspaces: listWorkspaces,
     wake: request => task.wake(request), onTaskRemoved: id => task.release(id), taskStatus: (id, diagnostics) => task.status(id, diagnostics),
-    wasWakeHandedOff: (id, sessionId) => task.wasWakeHandedOff(id, sessionId),
+    wasWakeHandedOff: readReceipt,
   })
   let rooms = makeRooms()
   let startupGate: Promise<void> | undefined
@@ -165,7 +166,7 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces, jobs, subagents,
+  return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, readReceipt, listWorkspaces, jobs, subagents,
     atDeletion(callback: () => void) { deletionReached = callback },
     onNextDepartmentRead(callback: () => void) { onDepartmentRead = callback },
     failNextBindingWrite() { failBindingWrite = true },
@@ -1058,6 +1059,56 @@ it("does not repeatedly open an unavailable cold log, but recovers after a bound
     expect(f.readNative).toHaveBeenCalledTimes(2)
     expect(f.resolve).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
+})
+
+it.each(["receipt", "diagnostics"])("shares the failed cold log cooldown across consumers, %s first", async first => {
+  const f = await fixture()
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const sessionId = f.create.mock.calls[0]![0].sessionId
+  const task = f.agents.get(sessionId)!
+  let wakeId!: string
+  vi.mocked(task.agent.followup).mockImplementationOnce(message => { wakeId = message.id; throw new Error("No durable receipt yet") })
+  await f.rooms.postUserMessage(f.room.id, { content: "Ambiguous wake", mentions: [f.employeeId] })
+  f.agents.delete(sessionId)
+  f.resolve.mockClear()
+  let resumeStartup!: () => void
+  const rooms = f.restart(new Promise<void>(resolve => { resumeStartup = resolve }))
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  const diagnostics = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const receipt = async () => (await rooms.detailsWithMemberStatus(f.room.id)).status.members[0]
+  const now = Date.now()
+  f.readNative.mockRejectedValue(new Error("Temporarily unavailable"))
+  // Hold the receipt consumer out of the first diagnostic query so the
+  // diagnostic reader alone encounters the initial Host failure.
+  if (first === "diagnostics") f.readReceipt.mockResolvedValueOnce(false)
+  vi.useFakeTimers({ toFake: ["Date"] })
+  try {
+    const readFirst = first === "receipt" ? receipt : diagnostics
+    const readSecond = first === "receipt" ? diagnostics : receipt
+    expect(await readFirst()).toMatchObject({ state: "queued", queuedWakes: 1 })
+    vi.setSystemTime(now + 14_999)
+    const blocked = await readSecond()
+    expect(blocked).toMatchObject({ state: "queued", queuedWakes: 1 })
+    expect(blocked).not.toHaveProperty("lastTurn")
+    expect(f.readNative).toHaveBeenCalledExactlyOnceWith(sessionId)
+
+    vi.setSystemTime(now + 15_000)
+    f.readNative.mockResolvedValue({ events: [
+      { type: "agent/inbox/spliced", seq: 0, data: { inserted: [{ id: wakeId }] } },
+      { type: "turn/start", seq: 1, time: now - 10, data: { turn: 1 } },
+      { type: "turn/end", seq: 2, time: now, data: { turn: 1, reason: { kind: "completed" } } },
+    ] })
+    expect(await diagnostics()).toMatchObject({ state: "idle", queuedWakes: 0, lastTurn: { endedAt: now, outcome: "completed" } })
+    expect(f.readNative).toHaveBeenCalledTimes(2)
+    expect(f.resolve).not.toHaveBeenCalled()
+    expect(f.create).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+    await rooms.archive(f.room.id)
+    resumeStartup()
+  }
 })
 
 it("does not count a wake already handed to DSH while the delivery checkpoint is pending", async () => {

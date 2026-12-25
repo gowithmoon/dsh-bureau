@@ -84,20 +84,29 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const tasks = new WeakMap<SessionAgent["session"], Task>()
     const rounds = new WeakMap<SessionAgent["session"], Round>()
     let live = true
-    const coldReads = new Map<string, Promise<readonly NativeEvent[]>>()
+    const coldReads = new Map<string, { until: number; result: Promise<readonly NativeEvent[]> }>()
     let readingCold: Promise<unknown> = Promise.resolve()
     function readCold(id: string) {
+      const now = Date.now()
       const pending = coldReads.get(id)
-      if (pending) return pending
+      if (pending && now < pending.until) return pending.result
+      for (const [key, read] of coldReads) if (read.until <= now) coldReads.delete(key)
       // DSH's JSONL backend reads the whole log even with a ranged read.
-      // Serialize cold history reads, and share a session's concurrent requests.
-      const reading = readingCold.then(async () => {
+      // Serialize reads and share both in-flight reads and the failure cooldown
+      // across all consumers. A cache hit does not extend the cooldown.
+      const read = { until: Infinity, result: readingCold.then(async () => {
         if (!live) throw new Error("Task host is unavailable")
         return (await ctx.sessionQuery.readSession(id)).events
-      }).finally(() => coldReads.delete(id))
-      readingCold = reading.catch(() => {})
-      coldReads.set(id, reading)
-      return reading
+      }).then(events => {
+        coldReads.delete(id)
+        return events
+      }, error => {
+        read.until = Date.now() + 15_000
+        throw error
+      }) }
+      readingCold = read.result.catch(() => {})
+      coldReads.set(id, read)
+      return read.result
     }
     const status = createTaskStatus(readCold)
     readStatus = async (id, diagnostics = true) => {
@@ -114,7 +123,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
 
       // An unacknowledged claim can survive the process. The read-only DSH
       // query replays the whole cold log, so only ambiguous claims reach it.
-      // Cache results (including failed reads) and share in-flight reads.
+      // Cache confirmed reads; readCold owns the shared failure cooldown.
       const key = JSON.stringify([sessionId, id])
       const now = Date.now()
       const previous = coldReceipts.get(key)
@@ -122,8 +131,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       coldReceipts.delete(key)
       if (coldReceipts.size >= 256) coldReceipts.delete(coldReceipts.keys().next().value!)
       const receipt = { until: Infinity, result: readCold(sessionId)
-        .then(events => hasWakeReceipt(events, id)).catch(() => false)
-        .finally(() => { receipt.until = Date.now() + 15_000 }) }
+        .then(events => {
+          receipt.until = Date.now() + 15_000
+          return hasWakeReceipt(events, id)
+        }, () => {
+          if (coldReceipts.get(key) === receipt) coldReceipts.delete(key)
+          return false
+        }) }
       coldReceipts.set(key, receipt)
       return receipt.result
     }
@@ -405,6 +419,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         releaseSession = undefined
         readWakeReceipt = undefined
         readStatus = undefined
+        coldReads.clear()
         coldReceipts.clear()
         handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
