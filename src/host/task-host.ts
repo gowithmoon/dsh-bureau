@@ -83,7 +83,23 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     type Round = { turn: number; started: boolean; signal: number }
     const tasks = new WeakMap<SessionAgent["session"], Task>()
     const rounds = new WeakMap<SessionAgent["session"], Round>()
+    const pendingScopes = new WeakMap<SessionAgent["session"], SessionAgent>()
+    let observingRooms: Rooms | undefined
     let live = true
+    async function openRooms() {
+      const rooms = await bureau.rooms()
+      if (live) observingRooms = rooms
+      return rooms
+    }
+    function provenanceTask(session: SessionAgent["session"]): Task | undefined {
+      const attached = tasks.get(session)
+      if (attached) return attached
+      const agent = pendingScopes.get(session)
+      if (!agent || unavailable.has(agent) || agent.id !== session.header.id) return
+      const rooms = observingRooms
+      const binding = rooms?.taskScopeSnapshot(session.header.id, session.header.cwd)
+      if (rooms && binding) return { rooms, roomId: binding.roomId, employeeId: binding.employeeId }
+    }
     const coldReads = new Map<string, { until: number; result: Promise<readonly NativeEvent[]> }>()
     let readingCold: Promise<unknown> = Promise.resolve()
     function readCold(id: string) {
@@ -165,8 +181,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (attached.has(agent)) return Promise.resolve(true)
       const pending = attaching.get(agent)
       if (pending) return pending
+      pendingScopes.set(agent.session, agent)
       const task = (async () => {
-        const rooms = await bureau.rooms()
+        const rooms = await openRooms()
         const binding = await rooms.taskSession(agent.id)
         if (!binding && live && !unavailable.has(agent) && rooms.wasMember(agent.id)) {
           const member = await bureau.attachMember(agent)
@@ -189,7 +206,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         status.add(agent)
         if (agent.status === "running") memberStatusChanged?.(binding.roomId)
         return true
-      })().finally(() => { attaching.delete(agent) })
+      })().finally(() => {
+        attaching.delete(agent)
+        if (pendingScopes.get(agent.session) === agent) pendingScopes.delete(agent.session)
+      })
       attaching.set(agent, task)
       return task
     }
@@ -351,22 +371,24 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
     ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {
-      if (!live || unavailable.has(agent)) return
-      const task = tasks.get(agent.session)
+      if (!live || unavailable.has(agent) || agent.id !== agent.session.header.id) return
+      const task = provenanceTask(agent.session)
       const round = rounds.get(agent.session)
       if (task && round?.turn === turn && !round.started)
         task.rooms.taskWakeOrigins.claim(agent.id, turn, message.id, round.signal)
     })
     ctx.on("agent/inbox/discarded", ({ agent, message }) => {
-      if (live) tasks.get(agent.session)?.rooms.taskWakeOrigins.forget(message.id, agent.id)
+      if (live && !unavailable.has(agent)) provenanceTask(agent.session)?.rooms.taskWakeOrigins.forget(message.id, agent.id)
     })
     // The turn boundary itself may precede driver quiescence; idle is the final gate.
     ctx.on("session/event", (session, event) => {
       if (!live) return
       status.update(session, event)
-      const task = tasks.get(session)
-      if (task && (event.type === "turn/start" || event.type === "turn/end" || event.type === "approval/asked" || event.type === "approval/decided"))
-        memberStatusChanged?.(task.roomId)
+      const attached = tasks.get(session)
+      if (attached && (event.type === "turn/start" || event.type === "turn/end" || event.type === "approval/asked" || event.type === "approval/decided"))
+        memberStatusChanged?.(attached.roomId)
+      if (event.type !== "turn/start" && event.type !== "step/start" && event.type !== "turn/end") return
+      const task = attached ?? provenanceTask(session)
       const data = event.data as { turn?: number; reason?: { kind?: string } } | null
       const turn = data?.turn
       if (event.type === "turn/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
@@ -407,7 +429,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (status === "idle") recoverSoon(agent.id)
     })
     ctx.effect(() => {
-      void bureau.rooms().then(async () => {
+      void openRooms().then(async () => {
         if (!live) return
         await Promise.all(ctx.agents.list().map(attachOnLifecycle))
       })

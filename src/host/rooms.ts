@@ -184,6 +184,11 @@ export function createRooms(deps: Dependencies) {
     const snapshot = taskSnapshot(binding)
     if (snapshot && !await otherRole(snapshot.sessionId)) return snapshot
   }
+  function findTask(sessionId: string) {
+    const initial = sessions.get(sessionId)
+    if (initial?.sessionId === sessionId) return taskSnapshot(initial)
+    return taskSnapshot(sessions.entries().find(([, binding]) => binding.sessionId === sessionId)?.[1])
+  }
   async function dropTask(binding: RoomSession) {
     await memberHistory(deps.storage).put(binding.sessionId, true)
     await cursors.delete(cursorKey(binding.roomId, bindingKey(binding)))
@@ -445,6 +450,12 @@ export function createRooms(deps: Dependencies) {
       // Unbound agents have no task scope to restore; do not wait for directory deletion.
       if (!sessions.get(sessionId) && !sessions.entries().some(([, binding]) => binding.sessionId === sessionId)) return
       return membership(() => verifiedTask(taskRecords().find(row => row.sessionId === sessionId)))
+    },
+    // Synchronous candidate for capturing an exact native turn boundary, even
+    // before tool setup finishes. Silence still revalidates the full binding.
+    taskScopeSnapshot(sessionId: string, workspacePath: string | undefined) {
+      const task = findTask(sessionId)
+      if (task?.workspacePath === workspacePath) return task
     },
     taskBindings: () => taskRecords().map(({ sessionId, employeeId }) => ({ sessionId, employeeId })),
     employeeTaskSessions: (employeeId: string | null): Promise<EmployeeTaskSession[]> => membership(async () => {

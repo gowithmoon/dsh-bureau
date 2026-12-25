@@ -151,8 +151,12 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   let rooms = makeRooms()
   let startupGate: Promise<void> | undefined
   const persona = createCoordinatorPersona({ labels, personaSettings: coordinatorPersona(storage) })
+  let attachingMember: ((agent: Agent) => Promise<void>) | undefined
   const bureau = createBureau({ storage: { ready: async () => true } }, {
-    storage, attachMember: member.attach, directory: async () => directory, async rooms() {
+    storage, async attachMember(agent, employeeId, task) {
+      await attachingMember?.(agent as Agent)
+      return member.attach(agent, employeeId, task)
+    }, directory: async () => directory, async rooms() {
       const gate = startupGate
       startupGate = undefined
       if (gate) await gate
@@ -169,6 +173,7 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, readReceipt, listWorkspaces, jobs, subagents,
     atDeletion(callback: () => void) { deletionReached = callback },
     onNextDepartmentRead(callback: () => void) { onDepartmentRead = callback },
+    onAttachMember(callback: (agent: Agent) => Promise<void>) { attachingMember = callback },
     failNextBindingWrite() { failBindingWrite = true },
     failNextBindingDelete() { failBindingDelete = true },
     failNextRoomWrite() { failRoomWrite = true },
@@ -351,6 +356,36 @@ it.each(["silent", "report", "mention"])("keeps exact turn attribution across li
   expect(reminders).toHaveLength(activity === "silent" ? 1 : 0)
   expect(owner.agent.followup).toHaveBeenCalledTimes(reminders.length)
 })
+
+it.each(["silent", "completed before attach", "report", "mention", "native", "late claim"])(
+  "attributes only an exact first-step wake while reattachment is gated: %s", async activity => {
+    const f = await fixture()
+    const { room, employeeId, owner, agents, create, listeners, startTurn, turnEnd } = f
+    await f.rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+    const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+    const sent = vi.mocked(task.followup).mock.lastCall![0]
+    const native = { ...sent, id: "native-message", source: { kind: "user" as const, rpcId: "native-request" } }
+    let start!: () => void, release!: () => void
+    const entered = new Promise<void>(resolve => { start = resolve })
+    const gate = new Promise<void>(resolve => { release = resolve })
+    f.onAttachMember(async agent => { if (agent === task) { start(); await gate } })
+    const rooms = f.restart()
+    const attached = listeners["agent/created"]?.({ agent: task })
+    try {
+      await entered
+      task.status = "running"
+      startTurn(task, 1, ["native", "late claim"].includes(activity) ? native : sent)
+      if (activity === "late claim") listeners["agent/inbox/claimed"]?.({ agent: task, message: sent, turn: 1 })
+      if (activity === "report" || activity === "mention") await rooms.sendMessage(task.id, room.id, activity === "report" ?
+        { kind: "report", content: "Result during attach" } : { content: "Review while attaching", mentions: ["coordinator"] })
+      if (activity === "completed before attach") turnEnd(task, 1)
+    } finally { release(); await attached }
+    if (activity !== "completed before attach") turnEnd(task, 1)
+    const expected = activity === "silent" || activity === "completed before attach" ? 1 : 0
+    if (expected || ["report", "mention"].includes(activity)) await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+    else await new Promise<void>(resolve => setImmediate(resolve))
+    expect((await rooms.readMessages(room.id, {})).messages.filter(message => message.notice === "silent")).toHaveLength(expected)
+  })
 
 it.each(["error", "aborted", "native", "same text", "late claim", "report", "mention", "archived", "disabled", "removed"])(
   "does not send a silent reminder for %s", async scenario => {
