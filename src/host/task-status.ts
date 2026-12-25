@@ -10,6 +10,7 @@ interface StatusAgent { readonly status: "idle" | "running"; session: StatusSess
 interface PendingApproval { toolName: string; askedAt: number }
 export interface TaskStatus extends MemberDiagnostics {
   running: boolean
+  stopped?: true
   startedAt?: number
   pendingApproval?: PendingApproval
   background?: MemberBackground
@@ -96,7 +97,8 @@ function projection() {
       }
     },
     read(running: boolean, diagnostics: boolean): TaskStatus {
-      const base = { running, ...(running && { startedAt, pendingApproval: approvals.values().next().value }) }
+      const base = { running, ...(running && { startedAt, pendingApproval: approvals.values().next().value }),
+        ...(!running && lastTurn?.outcome === "stopped" && { stopped: true as const }) }
       if (!diagnostics) return base
       const active = running ? Array.from(calls.values()).at(-1) : undefined
       if (!active) return { ...base, lastActivity, lastOutput, lastTurn }
@@ -188,12 +190,12 @@ export function createTaskStatus(readCold: (id: string) => Promise<readonly Nati
       for (;;) {
         const entry = sessions.get(id)
         if (entry) {
-          if (!diagnostics && entry.agent.status !== "running") return { running: false }
+          if (!diagnostics && entry.agent.status !== "running") return entry.state.read(false, false)
           await entry.seed
           if (sessions.get(id) !== entry) continue
           return entry.state.read(entry.agent.status === "running", diagnostics)
         }
-        if (!diagnostics) return { running: false }
+        if (!diagnostics && !cold.has(id)) return { running: false }
         const pending = readUnloaded(id)
         const state = await pending
         if (sessions.has(id) || (cold.has(id) && cold.get(id) !== pending)) continue

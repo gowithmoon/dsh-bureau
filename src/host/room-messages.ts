@@ -8,7 +8,7 @@ type Row = Omit<RoomMessage, "mentions" | "notice"> & { mentions: string; notice
 type WakeTarget = Pick<RoomWake, "target" | "reason" | "author">
 export type WakeBatch = {
   id: string; roomId: string; target: string; reason: WakeTarget["reason"]; senderKind: RoomMessage["senderKind"];
-  senderName: string | null; sessionId: string | null; claimed: number; multipleSilent: number
+  senderName: string | null; sessionId: string | null; claimed: number; multipleSilent: number; hasStopped: number
 }
 export function openRoomMessages(path: string) {
   const db = new DatabaseSync(path)
@@ -27,7 +27,7 @@ export function openRoomMessages(path: string) {
       );
       PRAGMA user_version = 1;
     `)
-    else if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6) throw new StorageError("storage_incompatible")
+    else if (typeof version !== "number" || version < 1 || version > 7) throw new StorageError("storage_incompatible")
     if (version === 0 || version === 1) db.exec(`
       CREATE TABLE wakes (
         id TEXT PRIMARY KEY, room_id TEXT NOT NULL, target TEXT NOT NULL,
@@ -64,6 +64,10 @@ export function openRoomMessages(path: string) {
       ALTER TABLE wakes ADD COLUMN multiple_silent INTEGER NOT NULL DEFAULT 0 CHECK (multiple_silent IN (0, 1));
       PRAGMA user_version = 6;
     `)
+    if (version < 7) db.exec(`
+      ALTER TABLE wakes ADD COLUMN has_stopped INTEGER NOT NULL DEFAULT 0 CHECK (has_stopped IN (0, 1));
+      PRAGMA user_version = 7;
+    `)
     db.exec("COMMIT")
     db.exec("PRAGMA journal_mode = WAL")
     // The room/seq index supplies MAX and keyset pagination. A single statement assigns and inserts the next seq atomically.
@@ -75,16 +79,21 @@ export function openRoomMessages(path: string) {
     const older = db.prepare(`${select} AND seq < ? ORDER BY seq DESC LIMIT ?`)
     const newer = db.prepare(`${select} AND seq > ? ORDER BY seq ASC LIMIT ?`)
     const latest = db.prepare("SELECT created_at AS at FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1")
-    const enqueue = db.prepare(`INSERT INTO wakes (id, room_id, target, reason, sender_kind, sender_name)
-      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (room_id, target) WHERE claimed = 0 DO UPDATE SET
+    // Keep the interrupted-room instruction independently of later ordinary work.
+    // The ordinary reason retains its existing coalescing priority (notably silent).
+    const enqueue = db.prepare(`INSERT INTO wakes (id, room_id, target, reason, sender_kind, sender_name, has_stopped)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (room_id, target) WHERE claimed = 0 DO UPDATE SET
+      has_stopped = wakes.has_stopped OR excluded.has_stopped,
       multiple_silent = CASE WHEN wakes.reason = 'silent' AND excluded.reason = 'silent' THEN 1 ELSE wakes.multiple_silent END,
-      reason = CASE WHEN wakes.reason = 'silent' THEN wakes.reason ELSE excluded.reason END,
-      sender_kind = CASE WHEN wakes.reason = 'silent' THEN wakes.sender_kind ELSE excluded.sender_kind END,
-      sender_name = CASE WHEN wakes.reason = 'silent' THEN wakes.sender_name ELSE excluded.sender_name END`)
+      reason = CASE WHEN wakes.reason = 'silent' OR excluded.reason = 'stopped' THEN wakes.reason ELSE excluded.reason END,
+      sender_kind = CASE WHEN wakes.reason = 'silent' OR excluded.reason = 'stopped' THEN wakes.sender_kind ELSE excluded.sender_kind END,
+      sender_name = CASE WHEN wakes.reason = 'silent' OR excluded.reason = 'stopped' THEN wakes.sender_name ELSE excluded.sender_name END`)
     const next = db.prepare(`SELECT id, room_id roomId, target, reason, sender_kind senderKind, sender_name senderName,
-      session_id sessionId, claimed, multiple_silent multipleSilent FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
-    const forTarget = db.prepare("SELECT id, session_id sessionId, claimed FROM wakes WHERE room_id = ? AND target = ?")
+      session_id sessionId, claimed, multiple_silent multipleSilent, has_stopped hasStopped
+      FROM wakes WHERE room_id = ? AND target = ? ORDER BY claimed DESC LIMIT 1`)
+    const forTarget = db.prepare("SELECT id, session_id sessionId, claimed, reason FROM wakes WHERE room_id = ? AND target = ?")
     const all = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes")
+    const forRoom = db.prepare("SELECT DISTINCT target FROM wakes WHERE room_id = ?")
     const forSession = db.prepare("SELECT DISTINCT room_id roomId, target FROM wakes WHERE session_id = ?")
     // Repoint even a claimed wake after the owning task session was replaced. Keep the
     // claim and its ID so it can still be reconciled against a receipt in the new session.
@@ -92,6 +101,10 @@ export function openRoomMessages(path: string) {
     const claim = db.prepare("UPDATE wakes SET claimed = 1 WHERE id = ? AND session_id IS NOT NULL")
     const acknowledge = db.prepare("DELETE FROM wakes WHERE id = ?")
     const cancel = db.prepare("DELETE FROM wakes WHERE room_id = ? AND target = ?")
+    const cancelRegular = db.prepare("DELETE FROM wakes WHERE room_id = ? AND target = ? AND has_stopped = 0")
+    const stripRegular = db.prepare(`UPDATE wakes SET reason = 'stopped', sender_kind = 'system', sender_name = NULL, multiple_silent = 0
+      WHERE room_id = ? AND target = ? AND has_stopped = 1 AND reason <> 'stopped'`)
+    const hasStopped = db.prepare("SELECT 1 FROM wakes WHERE room_id = ? AND target = ? AND has_stopped = 1 LIMIT 1")
     const cancelEmployee = db.prepare("DELETE FROM wakes WHERE target = ?")
     const warn = db.prepare(`INSERT INTO wake_warnings (room_id, target, code) VALUES (?, ?, ?)
       ON CONFLICT (room_id, target) DO UPDATE SET code = excluded.code WHERE code <> excluded.code`)
@@ -128,7 +141,7 @@ export function openRoomMessages(path: string) {
         message.senderName ?? null, message.kind, message.content, JSON.stringify(message.mentions), Date.now(), message.notice ?? null) as { seq: number }
       // A successful send always has durable delivery intent. Warning writes are not part of this transaction.
       for (const { target, reason, author } of targets)
-        enqueue.run(randomUUID(), roomId, target, reason, author.senderKind, author.senderName ?? null)
+        enqueue.run(randomUUID(), roomId, target, reason, author.senderKind, author.senderName ?? null, Number(reason === "stopped"))
       if (message.senderKind === "employee" && message.senderEmployeeId) resetReminder.run(roomId, message.senderEmployeeId)
       return { messageId, seq }
     }
@@ -170,7 +183,9 @@ export function openRoomMessages(path: string) {
       },
       wakes: {
         next: (roomId: string, target: string) => next.get(roomId, target) as WakeBatch | undefined,
-        forTarget: (roomId: string, target: string) => forTarget.all(roomId, target) as Pick<WakeBatch, "id" | "sessionId" | "claimed">[],
+        forTarget: (roomId: string, target: string) => forTarget.all(roomId, target) as Pick<WakeBatch, "id" | "sessionId" | "claimed" | "reason">[],
+        hasStopped: (roomId: string, target: string) => !!hasStopped.get(roomId, target),
+        forRoom: (roomId: string) => forRoom.all(roomId) as { target: string }[],
         list: (sessionId?: string) => (sessionId === undefined ? all.all() : forSession.all(sessionId)) as Pick<WakeBatch, "roomId" | "target">[],
         bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target, sessionId) },
         claim: (id: string) => { claim.run(id) },
@@ -180,6 +195,12 @@ export function openRoomMessages(path: string) {
           const cleared = clear.run(roomId, target).changes
           return !!(removed || cleared)
         },
+        cancelRegular: (roomId: string, target: string) => transaction(() => {
+          const removed = cancelRegular.run(roomId, target).changes
+          const stripped = stripRegular.run(roomId, target).changes
+          const cleared = (removed || stripped) && !hasStopped.get(roomId, target) && clear.run(roomId, target).changes
+          return !!(removed || stripped || cleared)
+        }),
         cancelEmployee: (id: string) => { cancelEmployee.run(id); clearEmployee.run(id) },
         warn: (roomId: string, target: string, code: WakeWarning) => !!warn.run(roomId, target, code).changes,
         clearWarning: (roomId: string, target: string) => !!clear.run(roomId, target).changes,

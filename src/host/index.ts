@@ -22,6 +22,7 @@ import { statusPath } from "../shared/status.js"
 import { memberHistory } from "./member-history.js"
 import { decodeEmployee } from "./directory-validation.js"
 import { sessionRolesPath } from "../shared/session-roles.js"
+import { defaultLabels } from "../shared/coordinator.js"
 
 interface HostContext {
   effect(acquire: () => () => void | Promise<void>, label: string): unknown
@@ -70,6 +71,12 @@ export function apply(ctx: HostContext): void {
   const member = createMemberAttachment(ctx, storage)
   const bindings = coordinatorBindings(storage)
   const labels = coordinatorLabels(storage)
+  function language() {
+    const config = ctx.get("config") as { resolveConfigByPackage(name: string): { preference?: { get(): string | undefined } } | undefined } | undefined
+    const preference = config?.resolveConfigByPackage("@deepseek-ai/dsh-client-locale")?.preference?.get()
+    // A browser-derived locale is not available to a background Host operation.
+    if (preference) return /^zh(?:-|$)/i.test(preference) ? "zh" as const : "en" as const
+  }
   const persona = createCoordinatorPersona({ labels, personaSettings: coordinatorPersona(storage) })
   const directs = directBindings(storage)
   let task: ReturnType<typeof installTaskHost> | undefined
@@ -95,6 +102,24 @@ export function apply(ctx: HostContext): void {
       isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
       wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
       taskStatus: (id, diagnostics) => task?.status(id, diagnostics),
+      taskHasWork: binding => task?.hasWork(binding) ?? Promise.resolve(false),
+      stopTask: binding => task?.stop(binding) ?? Promise.resolve({ stopped: false, unavailable: true }),
+      stopCoordinator: id => task?.stopCoordinator(id) ?? "unavailable",
+      roomStopText() {
+        const zh = "用户停止了全部工作"
+        const en = "The user stopped all work"
+        const locale = language()
+        return locale === "zh" ? zh : locale === "en" ? en : `${zh} / ${en}`
+      },
+      async memberStopText() {
+        const { coordinator } = await labels.read()
+        const locale = language()
+        return (name, reason) => {
+          const zh = `${coordinator ?? defaultLabels.zh.coordinator}停止了 ${name}：`
+          const en = `${coordinator ?? defaultLabels.en.coordinator} stopped ${name}: `
+          return `${locale === "zh" ? zh : locale === "en" ? en : `${zh} / ${en}`}${reason}`
+        }
+      },
       wasWakeHandedOff: (id, sessionId) => task?.wasWakeHandedOff(id, sessionId) ?? false,
       onTaskRemoved: id => task?.release(id),
       onSessionRolesChange: events.sessionRolesChanged,
@@ -138,12 +163,7 @@ export function apply(ctx: HostContext): void {
   direct = installDirect(ctx, bureau.storage, member, events.sessionRolesChanged)
   task = installTaskHost(ctx, bureau, {
     memberStatusChanged: events.publish,
-    language() {
-      const config = ctx.get("config") as { resolveConfigByPackage(name: string): { preference?: { get(): string | undefined } } | undefined } | undefined
-      const preference = config?.resolveConfigByPackage("@deepseek-ai/dsh-client-locale")?.preference?.get()
-      // A browser-derived locale is not available to a background Host operation.
-      if (preference) return /^zh(?:-|$)/i.test(preference) ? "zh" : "en"
-    },
+    language,
   })
 
   ctx.inject(["webServer"], (web) => {

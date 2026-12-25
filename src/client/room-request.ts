@@ -2,8 +2,9 @@ import { memberStates } from "../shared/member-status.js"
 import { roomsPath, type RoomMemberSummary, type WebRoomDetails } from "../shared/rooms.js"
 
 export type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
+type RoomMutation = RoomAction | { action: "stop"; roomId: string }
 
-export async function requestRoom<T>(signal: AbortSignal, options: { id?: string; includeArchived?: boolean; action?: RoomAction } = {}): Promise<T> {
+export async function requestRoom<T>(signal: AbortSignal, options: { id?: string; includeArchived?: boolean; action?: RoomMutation } = {}): Promise<T> {
   const url = new URL(roomsPath, document.baseURI)
   if (options.id !== undefined) url.searchParams.set("id", options.id)
   if (options.includeArchived) url.searchParams.set("includeArchived", "true")
@@ -21,6 +22,7 @@ function validSummary(value: unknown): value is RoomMemberSummary {
     item.state !== undefined && memberStates.includes(item.state) &&
     typeof item.queuedWakes === "number" && Number.isSafeInteger(item.queuedWakes) && item.queuedWakes >= 0 &&
     (item.sessionId === undefined || typeof item.sessionId === "string") &&
+    (item.stopped === undefined || item.stopped === true) &&
     (item.startedAt === undefined || Number.isFinite(item.startedAt)) &&
     (item.pendingApprovalToolName === undefined || typeof item.pendingApprovalToolName === "string") &&
     (item.pendingApprovalAskedAt === undefined || Number.isFinite(item.pendingApprovalAskedAt))
@@ -29,7 +31,7 @@ function validSummary(value: unknown): value is RoomMemberSummary {
 export async function readRoomDetails(id: string, signal: AbortSignal): Promise<WebRoomDetails> {
   const value = await requestRoom<WebRoomDetails | null>(signal, { id })
   if (value?.room?.id !== id || !Array.isArray(value.participants) || !Array.isArray(value.memberStatus) ||
-    !value.memberStatus.every(validSummary)) throw new Error("Invalid room detail response")
+    !value.memberStatus.every(validSummary) || typeof value.stoppable !== "boolean") throw new Error("Invalid room detail response")
   return value
 }
 
