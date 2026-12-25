@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createBureau } from "../src/host/bureau.js"
 import { memoryBureauStorage, type BureauStorage } from "../src/host/bureau-storage.js"
-import { coordinatorBindings, coordinatorLabels } from "../src/host/coordinator.js"
+import { coordinatorBindings, coordinatorLabels, coordinatorPersona, createCoordinatorPersona } from "../src/host/coordinator.js"
 import { installCoordinator } from "../src/host/coordinator-host.js"
 import { createDirectory } from "../src/host/directory.js"
 import { createMemberAttachment, installDirect } from "../src/host/direct-host.js"
@@ -81,7 +81,8 @@ async function fixture() {
   const storage = async () => state
   const bindings = coordinatorBindings(storage)
   await bindings.update(() => [{ kind: "coordinator", sessionId: "owner", workspace: { path: "/one", name: "One" }, preset: "default", createdAt: 1 }])
-  await coordinatorLabels(storage).update(() => ({ room: "项目区", report: "回执" }))
+  const labels = coordinatorLabels(storage)
+  await labels.update(() => ({ room: "项目区", report: "回执" }))
   const workspaces = [{ id: "one", path: "/one" }, { id: "two", path: "/two" }]
   const listWorkspaces = vi.fn(async () => workspaces.map(({ id, path }) => ({ name: id, path })))
   const owner = nativeAgent("owner", "/one")
@@ -128,15 +129,17 @@ async function fixture() {
     wake: request => task.wake(request), onTaskRemoved: id => task.release(id),
   })
   let rooms = makeRooms()
+  const persona = createCoordinatorPersona({ labels, personaSettings: coordinatorPersona(storage) })
   const bureau = createBureau({ storage: { ready: async () => true } }, {
     storage, attachMember: member.attach, directory: async () => directory, rooms: async () => rooms,
+    coordinatorPersona: async () => persona,
   })
   let task = installTaskHost(host, bureau)
   const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
   const employeeId = lin!.id
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
-  return { bureau, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces,
+  return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces,
     atDeletion(callback: () => void) { deletionReached = callback },
     failNextBindingWrite() { failBindingWrite = true },
     failNextBindingDelete() { failBindingDelete = true },
@@ -310,7 +313,7 @@ it("restores task tools with the same member restrictions and routes a report ba
   expect(create).toHaveBeenCalledTimes(1)
 })
 
-function coordinatorHost(bureau: Awaited<ReturnType<typeof fixture>>["bureau"]) {
+function coordinatorHost({ bureau, labels }: Pick<Awaited<ReturnType<typeof fixture>>, "bureau" | "labels">) {
   type CoordinatorHost = Parameters<Parameters<typeof installCoordinator>[0]["inject"]>[1] extends (host: infer H) => void ? H : never
   let attach!: (event: { agent: Agent }) => void | Promise<undefined>
   let route!: Parameters<CoordinatorHost["webServer"]["register"]>[0]
@@ -324,13 +327,13 @@ function coordinatorHost(bureau: Awaited<ReturnType<typeof fixture>>["bureau"]) 
     webServer: { register(value) { route = value; return () => {} } },
     on(event, callback) { if (event === "agent/created") attach = callback },
   }
-  installCoordinator(host, bureau, () => {})
+  installCoordinator(host, bureau, () => {}, labels)
   return { attach, route }
 }
 
 it("guides the coordinator through delegation, progress, and direct replies on every turn", async () => {
-  const { bureau, owner } = await fixture()
-  const { attach } = coordinatorHost(bureau)
+  const { bureau, labels, owner } = await fixture()
+  const { attach } = coordinatorHost({ bureau, labels })
   await attach({ agent: owner.agent })
 
   const first = await owner.prompt()
@@ -344,7 +347,7 @@ it("guides the coordinator through delegation, progress, and direct replies on e
   expect(first).toContain("项目区")
   expect(first).toContain("回执")
 
-  await coordinatorLabels(bureau.storage).update(() => ({ coordinator: "Convener", progress: "Status Board" }))
+  await labels.update(() => ({ coordinator: "Convener", progress: "Status Board" }))
   const next = await owner.prompt()
   expect(next).toContain("Convener")
   expect(next).toContain("Status Board")
@@ -354,12 +357,12 @@ it("guides the coordinator through delegation, progress, and direct replies on e
 })
 
 it("saves one raw persona through the owner route and refreshes already open coordinator turns", async () => {
-  const { bureau, owner } = await fixture()
+  const { bureau, labels, owner } = await fixture()
   const other = nativeAgent("other", "/two")
   await coordinatorBindings(bureau.storage).update(current => [...current, {
     kind: "coordinator", sessionId: other.agent.id, workspace: { path: "/two", name: "Two" }, preset: "default", createdAt: 2,
   }])
-  const { attach, route } = coordinatorHost(bureau)
+  const { attach, route } = coordinatorHost({ bureau, labels })
   await attach({ agent: owner.agent })
   await attach({ agent: other.agent })
   expect(route).toMatchObject({ path: `/${coordinatorPath}`, auth: "required" })
@@ -397,13 +400,14 @@ it("saves one raw persona through the owner route and refreshes already open coo
     const persona = { text, isDefault: false, defaultText: initial.persona.defaultText }
     expect(await saved.json()).toEqual({ persona })
     expect(await (await read()).json()).toMatchObject({ persona })
+    await expect((await bureau.coordinatorPersona()).read()).resolves.toEqual(persona)
     const [nextOwner, nextOther] = await Promise.all([owner.prompt(), other.prompt()])
     expect(nextOwner).toBe(nextOther)
     expect(nextOwner).toContain('  Begin with a brief for "员工" in "项目区"; preserve {unknown}.\n\tDo not send an early update.  ')
     expect(nextOwner.split("\n\nFixed collaboration protocol:\n")[1]).toBe(first.split("\n\nFixed collaboration protocol:\n")[1])
     expect(first).toContain("Work serially by default")
     expect(first).not.toContain("Begin with a brief")
-    await coordinatorLabels(bureau.storage).update(() => ({ employee: "同事", room: "工作区" }))
+    expect((await post(JSON.stringify({ action: "labels", labels: { employee: "同事", room: "工作区" } }))).status).toBe(200)
     expect(await owner.prompt()).toContain('Begin with a brief for "同事" in "工作区"; preserve {unknown}.')
     expect(await (await read()).json()).toMatchObject({ persona })
 

@@ -5,7 +5,7 @@ import { installCoordinator } from "./coordinator-host.js"
 import { createMemberAttachment, installDirect } from "./direct-host.js"
 import { directBindings, pruneDirectBindings } from "./direct.js"
 import { installTaskHost } from "./task-host.js"
-import { coordinatorBindings, coordinatorLabels, coordinatorPersona } from "./coordinator.js"
+import { coordinatorBindings, coordinatorLabels, coordinatorPersona, createCoordinatorPersona } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
 import { roomEventsPath, roomsPath, sessionProgressPath } from "../shared/rooms.js"
@@ -70,6 +70,7 @@ export function apply(ctx: HostContext): void {
   const member = createMemberAttachment(ctx, storage)
   const bindings = coordinatorBindings(storage)
   const labels = coordinatorLabels(storage)
+  const persona = createCoordinatorPersona({ labels, personaSettings: coordinatorPersona(storage) })
   const directs = directBindings(storage)
   let task: ReturnType<typeof installTaskHost> | undefined
   let direct: ReturnType<typeof installDirect>
@@ -126,11 +127,12 @@ export function apply(ctx: HostContext): void {
   }
   const bureau: ReturnType<typeof createBureau> = createBureau({ storage: { async ready() { await storage(); return true } } }, {
     storage, attachMember: member.attach,
+    async coordinatorPersona() { return persona },
     async directory() { return getDirectory(await storage()) },
     async rooms() { return getRooms(await storage(), await messages()) },
   })
   ctx.provide("bureau", bureau)
-  installCoordinator(ctx, bureau, events.sessionRolesChanged)
+  installCoordinator(ctx, bureau, events.sessionRolesChanged, labels)
   direct = installDirect(ctx, bureau.storage, member, events.sessionRolesChanged)
   task = installTaskHost(ctx, bureau)
 

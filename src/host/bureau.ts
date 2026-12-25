@@ -1,6 +1,7 @@
 import type { BureauCapabilities } from "./capabilities.js"
 import type { BureauStatus } from "../shared/status.js"
 import type { BureauStorage } from "./bureau-storage.js"
+import type { createCoordinatorPersona } from "./coordinator.js"
 import type { createDirectory } from "./directory.js"
 import type { createRooms } from "./rooms.js"
 import { StorageError } from "./storage.js"
@@ -11,6 +12,7 @@ import type { MemberAgent } from "./member-access.js"
 interface Modules {
   attachMember?(agent: MemberAgent, employeeId?: string, task?: () => Promise<{ title: string; workspacePath: string } | undefined>): Promise<() => void>
   storage(): Promise<BureauStorage>
+  coordinatorPersona?(): Promise<ReturnType<typeof createCoordinatorPersona>>
   directory(): Promise<ReturnType<typeof createDirectory>>
   rooms(): Promise<ReturnType<typeof createRooms>>
 }
@@ -27,6 +29,7 @@ export function createBureau(capabilities: Pick<BureauCapabilities, "storage">, 
     },
     storage: modules?.storage ?? unavailable,
     attachMember: modules?.attachMember ?? unavailable,
+    coordinatorPersona: modules?.coordinatorPersona ?? unavailable,
     directory: modules?.directory ?? unavailable,
     rooms: modules?.rooms ?? unavailable,
     async handleTurnEnd(sessionId: string, payload: unknown) {

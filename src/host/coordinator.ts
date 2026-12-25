@@ -14,7 +14,6 @@ interface PersonaSettings extends Store<string | null> { clear(): Promise<void> 
 interface Capabilities {
   bindings: Store<CoordinatorBinding[]>
   labels?: Store<Partial<Labels>>
-  personaSettings: PersonaSettings
   workspaces(): Promise<readonly Workspace[]>
   sessions: {
     create(cwd: string): Promise<{ sessionId: string; preset: string }>
@@ -81,16 +80,32 @@ function personaSettings(text: string | null): CoordinatorPersona {
   return { text: text ?? defaultCoordinatorPersona, isDefault: text === null, defaultText: defaultCoordinatorPersona }
 }
 
+export function createCoordinatorPersona(caps: { labels: Pick<Store<Partial<Labels>>, "read">; personaSettings: PersonaSettings }) {
+  async function reset() {
+    await caps.personaSettings.clear()
+    return personaSettings(null)
+  }
+  return {
+    async read() { return personaSettings(await caps.personaSettings.read()) },
+    reset,
+    async save(value: unknown) {
+      const text = decodePersona(value)
+      if (text === null) return reset()
+      return personaSettings(await caps.personaSettings.update(() => text))
+    },
+    async renderPrompt() {
+      const [names, text] = await Promise.all([caps.labels.read(), caps.personaSettings.read()])
+      return renderCoordinatorPrompt(names, text ?? defaultCoordinatorPersona)
+    },
+  }
+}
+
 export function createCoordinator(caps: Capabilities) {
   const workspaceName = (workspace: Workspace) => workspace.name || basename(workspace.path) || workspace.path
   async function binding(sessionId: string) {
     return (await caps.bindings.read()).find(item => item.sessionId === sessionId)
   }
   async function labels() { return await caps.labels?.read() ?? {} }
-  async function resetPersona() {
-    await caps.personaSettings.clear()
-    return personaSettings(null)
-  }
   return {
     workspaces: caps.workspaces, binding, labels,
     async setLabels(value: unknown) {
@@ -107,17 +122,6 @@ export function createCoordinator(caps: Capabilities) {
         delete next[label]
         return next
       })
-    },
-    async readPersona() { return personaSettings(await caps.personaSettings.read()) },
-    resetPersona,
-    async savePersona(value: unknown) {
-      const text = decodePersona(value)
-      if (text === null) return resetPersona()
-      return personaSettings(await caps.personaSettings.update(() => text))
-    },
-    async persona() {
-      const [names, text] = await Promise.all([labels(), caps.personaSettings.read()])
-      return renderCoordinatorPrompt(names, text ?? defaultCoordinatorPersona)
     },
     async create(cwd: string) {
       const workspaces = await caps.workspaces()
