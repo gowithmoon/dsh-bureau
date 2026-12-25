@@ -87,6 +87,7 @@
     "roomParticipantsEmpty": "No {employee} participants",
     "roomStatus_not_started": "Not started",
     "roomStatus_idle": "Idle",
+    "roomStatus_idleStopped": "Idle · Stopped",
     "roomStatus_queued": "Queued",
     "roomStatus_working": "Working",
     "roomStatus_awaiting_approval": "Awaiting approval",

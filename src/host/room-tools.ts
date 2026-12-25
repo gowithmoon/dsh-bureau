@@ -54,6 +54,10 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
     register("bureau_member_status", "Inspect the current member status in a task room owned by this coordinator conversation.",
       shape({ roomId: string, employeeId: string }, ["roomId"]),
       async (args, id) => (await bureau.rooms()).memberStatus(id, args.roomId, args.employeeId))
+    // The domain applies the character limit after trimming the reason.
+    register("bureau_stop_member", "Stop one participant in this coordinator's task room after checking bureau_member_status. Give a reason of at most 500 characters after trimming. Does not wake anyone or prevent reassignment.",
+      shape({ roomId: string, employeeId: string, reason: string }, ["roomId", "employeeId", "reason"]),
+      async (args, id) => bureau.stopMember(id, args.roomId, args.employeeId, args.reason))
     register("bureau_progress", "Replace the current progress card of a task room owned by this coordinator conversation.",
       shape({ roomId: string, steps: { type: "array", maxItems: 20, items: shape({
         title: { ...string, maxLength: 200 }, status: { enum: ["pending", "running", "done", "blocked", "failed"] },

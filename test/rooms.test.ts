@@ -42,6 +42,29 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
   return { open, close, storage, sql }
 }
 
+it("revokes only this participant's queued wake and records one reason without sending a wake", async () => {
+  const wake = vi.fn(async () => undefined)
+  const bureau = fixture(undefined, wake).open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [lin, sam] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }, { name: "Sam" }])
+  const employeeId = lin!.id
+  const input = { title: "Release", workspacePath: "/registered", participantIds: [employeeId, sam!.id] }
+  const room = await rooms.create("coordinator-a", input)
+  const other = await rooms.create("coordinator-a", input)
+  await rooms.postUserMessage(room.id, { content: "Work on release", mentions: [employeeId, sam!.id, "coordinator"] })
+  await rooms.postUserMessage(other.id, { content: "Separate work", mentions: [employeeId] })
+  wake.mockClear()
+
+  expect(await bureau.stopMember("coordinator-a", room.id, employeeId, "  Wrong direction  ")).toEqual({ roomId: room.id, employeeId, result: "stopped" })
+  expect(await bureau.stopMember("coordinator-a", room.id, employeeId, "Repeated")).toEqual({ roomId: room.id, employeeId, result: "nothing_to_stop" })
+  expect((await rooms.memberStatus("coordinator-a", room.id)).members).toMatchObject([{ queuedWakes: 0 }, { queuedWakes: 1 }])
+  expect((await rooms.memberStatus("coordinator-a", other.id, employeeId)).members).toMatchObject([{ queuedWakes: 1 }])
+  expect((await rooms.readMessages(room.id, { afterSeq: 1 })).messages).toMatchObject([
+    { kind: "system", senderKind: "system", content: "秘书长停止了 Lin：Wrong direction", mentions: [] },
+  ])
+  expect(wake).not.toHaveBeenCalled()
+})
+
 it.each(["status", "receipt", "approval list"])("lets unrelated writes proceed while room A awaits %s", async waitFor => {
   let signalEntered!: () => void, release!: () => void
   const entered = new Promise<void>(resolve => { signalEntered = resolve })

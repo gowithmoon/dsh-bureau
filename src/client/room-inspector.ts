@@ -84,7 +84,7 @@ function ParticipantStatus({ member, name, labels, language, t, busy, opening, f
   opening: boolean; failed: boolean; open(key: string, id: string): void
 }) {
   const { state, sessionId, queuedWakes, startedAt, pendingApprovalToolName } = member
-  const status = t(`roomStatus_${state}`)
+  const status = t(state === "idle" && member.stopped ? "roomStatus_idleStopped" : `roomStatus_${state}`)
   const content = [h(MemberStatusIcon, { state, key: "icon" }), h("span", { key: "text" }, status,
     state === "working" && startedAt !== undefined && h(WorkingTime, { startedAt, language, t }),
     state === "awaiting_approval" && pendingApprovalToolName && ` · ${pendingApprovalToolName}`)]

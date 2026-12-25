@@ -5,7 +5,7 @@ import type { createBureau } from "./bureau.js"
 import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import type { MemberAgent } from "./member-access.js"
 import { installRoomTools } from "./room-tools.js"
-import type { RoomWake, WakeWarning } from "./rooms.js"
+import type { RoomWake, StopMemberResult, WakeWarning } from "./rooms.js"
 import { silentText, type BureauLanguage } from "./silent-text.js"
 import { createTaskStatus, type NativeEvent } from "./task-status.js"
 
@@ -13,6 +13,8 @@ type Bureau = ReturnType<typeof createBureau>
 interface SessionAgent extends MemberAgent {
   session: { header: { id: string; cwd?: string }; readonly seq: number; readEvents(from?: number, to?: number): Promise<readonly NativeEvent[]> }
   readonly status: "idle" | "running"
+  readonly inbox: { readonly nextTurn: readonly unknown[]; readonly nextStep: readonly unknown[] }
+  cancel(cause: { kind: "user" }, options?: { keepInbox?: boolean }): void
   ctx: MemberAgent["ctx"] & { tools: { register(options: object): () => void } }
   followup(message: { id: string; role: "user"; source: { kind: "user" }; content: { type: "text"; text: string }[] }): void
 }
@@ -32,15 +34,22 @@ function isConfirmedNativeLoss(error: unknown) {
   )
 }
 interface BackgroundRow { id: string; label?: string }
-interface Jobs { list(owner: string): readonly (BackgroundRow & { owner?: string; status: string })[] }
+interface Jobs {
+  list(owner: string): readonly (BackgroundRow & { owner?: string; status: string })[]
+  kill(id: string, owner: string, reason: string): "requested" | "already-finished"
+}
+const runningJobs = (jobs: Jobs | undefined, id: string) =>
+  (jobs?.list(id) ?? []).filter(job => job.owner === id && job.status === "running")
 interface SubagentRun { runId: string; parentSessionId: string; id: string; local: boolean }
-interface Subagents { listDescendants(owner: string): Promise<readonly (BackgroundRow & {
-  kind: string; activity?: string; mode?: string; parentId?: string
-})[]> }
+interface Subagents {
+  listDescendants(owner: string): Promise<readonly (BackgroundRow & { kind: string; activity?: string; mode?: string; parentId?: string })[]>
+  interrupt(id: string, authority: { kind: "user" }): void
+}
 const backgroundIdentity = ({ id, label }: BackgroundRow) => ({ id, ...(label !== undefined && { label }) })
-async function runningSubagents(ctx: TaskContext, id: string, externalRuns: ReadonlyMap<string, SubagentRun>): Promise<MemberBackground["subagents"]> {
-  const subagents = ctx.get("subagents") as Subagents | undefined
-  const children = await subagents?.listDescendants(id).catch(() => []) ?? []
+async function runningSubagents(subagents: Subagents | undefined, id: string, externalRuns: ReadonlyMap<string, SubagentRun>, tolerateFailure: boolean): Promise<MemberBackground["subagents"]> {
+  let children: Awaited<ReturnType<Subagents["listDescendants"]>> = []
+  try { children = await subagents?.listDescendants(id) ?? [] }
+  catch (error) { if (!tolerateFailure) throw error }
   const catalog = new Map(children.filter(child => child.kind === "child").map(child => [child.id, child]))
   const running = new Map<string, BackgroundRow>()
   for (const child of catalog.values()) {
@@ -85,6 +94,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   let releaseSession: ((id: string) => void) | undefined
   let readWakeReceipt: ((id: string, sessionId: string) => Promise<boolean>) | undefined
   let readStatus: ReturnType<typeof createTaskStatus>["read"] | undefined
+  let stopTask: ((target: { sessionId: string; workspacePath: string }) => Promise<StopMemberResult>) | undefined
   const handedOff = new Map<string, string>()
   host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const coordinators = coordinatorBindings(bureau.storage)
@@ -146,10 +156,36 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const status = createTaskStatus(readCold)
     readStatus = async (id, diagnostics = true) => {
       if (!diagnostics) return status.read(id, false)
-      const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(ctx, id, externalRuns)])
+      const subagentService = ctx.get("subagents") as Subagents | undefined
+      const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(subagentService, id, externalRuns, true)])
       const jobs = ctx.get("jobs") as Jobs | undefined
-      return { ...snapshot, background: { subagents,
-        jobs: (jobs?.list(id) ?? []).filter(job => job.owner === id && job.status === "running").map(backgroundIdentity) } }
+      return { ...snapshot, background: { subagents, jobs: runningJobs(jobs, id).map(backgroundIdentity) } }
+    }
+    stopTask = async ({ sessionId, workspacePath }) => {
+      const agent = ctx.agents.list().find(item => item.id === sessionId)
+      if (!agent) return "nothing_to_stop"
+      if (unavailable.has(agent) || agent.session.header.id !== sessionId || agent.session.header.cwd !== workspacePath) return "unavailable"
+      let stopped = false
+      let failed = false
+      if (agent.status === "running" || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
+        try { agent.cancel({ kind: "user" }, { keepInbox: false }); stopped = true }
+        catch { failed = true }
+      }
+      try {
+        const jobs = ctx.get("jobs") as Jobs | undefined
+        for (const job of runningJobs(jobs, sessionId)) {
+          try { if (jobs!.kill(job.id, sessionId, "User stopped task") === "requested") stopped = true }
+          catch { failed = true }
+        }
+      } catch { failed = true }
+      try {
+        const service = ctx.get("subagents") as Subagents | undefined
+        for (const child of await runningSubagents(service, sessionId, externalRuns, false)) {
+          try { service!.interrupt(child.id, { kind: "user" }); stopped = true }
+          catch { failed = true }
+        }
+      } catch { failed = true }
+      return failed ? "unavailable" : stopped ? "stopped" : "nothing_to_stop"
     }
     readWakeReceipt = async (id, sessionId) => {
       if (handedOff.get(id) === sessionId) return true
@@ -285,8 +321,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
       const cancel = () => rooms.cancelWake(roomId, target)
       if (!live) return "session_unavailable"
-      if (!wakes.next(roomId, target)) return
+      const initialWake = wakes.next(roomId, target)
+      if (!initialWake) return
       if (!await rooms.canDispatch(roomId, employeeId)) { cancel(); return "skipped" }
+      if (!wakes.next(roomId, target)) return "skipped"
       const { room } = await rooms.details(roomId)
       let agent: SessionAgent
       let sessionId = room.ownerSessionId
@@ -310,7 +348,14 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           if (live) cancel()
           return "skipped"
         }
-        if (employeeId !== undefined && live) await rooms.notifyTaskError(roomId, employeeId, "session_unavailable")
+        const pending = wakes.next(roomId, target)
+        if (!pending) return "skipped"
+        if (pending.id !== initialWake.id) return drain(roomId, target)
+        if (employeeId !== undefined && live && !await rooms.notifyTaskError(roomId, employeeId, "session_unavailable", pending.id)) {
+          const current = wakes.next(roomId, target)
+          if (!current) return "skipped"
+          if (current.id !== pending.id) return drain(roomId, target)
+        }
         return restoreFailure
       }
       while (live) {
@@ -419,6 +464,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const data = event.data as { turn?: number; reason?: { kind?: string } } | null
       const turn = data?.turn
       if (event.type === "turn/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
+        task.rooms.taskStarted(session.header.id)
         task.rooms.taskWakeOrigins.start(session.header.id)
         rounds.set(session, { turn, started: false, signal: task.rooms.taskSignal(task.roomId, task.employeeId) })
       }
@@ -466,6 +512,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         releaseSession = undefined
         readWakeReceipt = undefined
         readStatus = undefined
+        stopTask = undefined
         coldReads.clear()
         coldReceipts.clear()
         externalRuns.clear()
@@ -476,6 +523,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   })
   return {
     status: (id: string, diagnostics?: boolean) => readStatus?.(id, diagnostics) ?? Promise.resolve({ running: false }),
+    stop: (target: { sessionId: string; workspacePath: string }) => stopTask?.(target) ?? Promise.resolve("unavailable" as const),
     wasWakeHandedOff: (wakeId: string, sessionId: string) => readWakeReceipt?.(wakeId, sessionId) ?? false,
     wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
     release: (id: string) => releaseSession?.(id),
