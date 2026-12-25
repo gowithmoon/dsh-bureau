@@ -52,6 +52,7 @@ export type RoomWake = {
 export type { WakeWarning } from "../shared/rooms.js"
 export const maxStopReasonChars = 500
 export type { StopMemberResult } from "../shared/rooms.js"
+export interface TaskSessionIdentity { sessionId: string; workspacePath: string }
 export interface TaskStopOutcome { stopped: boolean; unavailable?: boolean; active?: boolean }
 interface ReadCursor { roomId: string; sessionId: string; lastReadSeq: number }
 interface RoomSession { roomId: string; employeeId: string; sessionId: string; initialSessionId?: string }
@@ -114,9 +115,9 @@ interface Dependencies {
   onTaskRemoved?(sessionId: string): void
   onSessionRolesChange?(): void
   taskStatus?(sessionId: string, diagnostics?: boolean): Promise<TaskStatus> | undefined
-  taskHasWork?(task: { sessionId: string; workspacePath: string }): Promise<boolean>
+  taskHasWork?(task: TaskSessionIdentity): Promise<boolean>
   wasWakeHandedOff?(wakeId: string, sessionId: string): boolean | Promise<boolean>
-  stopTask?(task: { sessionId: string; workspacePath: string }): Promise<TaskStopOutcome>
+  stopTask?(task: TaskSessionIdentity): Promise<TaskStopOutcome>
   stopCoordinator?(sessionId: string): StopRoomResult["coordinator"]
   roomStopText?(): string
   memberStopText?(): Promise<(name: string, reason: string) => string>

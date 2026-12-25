@@ -75,7 +75,7 @@
     "roomArchive": "归档",
     "roomArchiveConfirm": "确认归档",
     "roomRestore": "恢复",
-    "roomArchiveExplanation": "归档后，此{room}将变为只读，不会唤醒任何会话。你可以随时恢复。",
+    "roomArchiveExplanation": "归档后，此{room}只读，不再发送常规唤醒；停止工作的提醒仍可发给所属{coordinator}。你可以随时恢复。",
     "roomArchiveReadOnly": "此{room}已归档。恢复后才能继续发言。",
     "roomStop": "停止全部",
     "roomStopConfirm": "确认停止",

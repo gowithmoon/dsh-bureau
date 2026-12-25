@@ -75,7 +75,7 @@
     "roomArchive": "Archive",
     "roomArchiveConfirm": "Confirm archive",
     "roomRestore": "Restore",
-    "roomArchiveExplanation": "This item in {room} will be read-only and will no longer wake any conversations. You can restore it at any time.",
+    "roomArchiveExplanation": "This {room} will be read-only and won’t send regular wake-ups. Stop notices can still reach {coordinator}. You can restore it at any time.",
     "roomArchiveReadOnly": "This item in {room} is archived. Restore it to send messages again.",
     "roomStop": "Stop all work",
     "roomStopConfirm": "Confirm stop",
