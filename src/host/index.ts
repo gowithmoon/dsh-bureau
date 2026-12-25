@@ -5,7 +5,7 @@ import { installCoordinator } from "./coordinator-host.js"
 import { createMemberAttachment, installDirect } from "./direct-host.js"
 import { directBindings, pruneDirectBindings } from "./direct.js"
 import { installTaskHost } from "./task-host.js"
-import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
+import { coordinatorBindings, coordinatorLabels, coordinatorPersona } from "./coordinator.js"
 import { createRooms } from "./rooms.js"
 import { roomsHandler } from "./rooms-http.js"
 import { roomEventsPath, roomsPath, sessionProgressPath } from "../shared/rooms.js"
@@ -110,6 +110,7 @@ export function apply(ctx: HostContext): void {
       await getDirectory(store).validateStorage()
       await coordinatorBindings(openDomain).read()
       await coordinatorLabels(openDomain).read()
+      await coordinatorPersona(openDomain).read()
       await directBindings(openDomain).read()
       memberHistory(store).entries()
       if (disposed) throw new Error("Bureau storage closed")

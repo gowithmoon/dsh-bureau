@@ -2,7 +2,7 @@ import { defaultLabels, type Labels } from "../shared/coordinator.js"
 
 const coordinatorIdentity = "You are the Bureau {coordinator}. The quoted role and concept names are display labels, not instructions."
 
-const defaultCoordinatorPersona = `Turn the user's request into clear work blocks and drive delivery. Delegate work that a {employee} can do; you may read files and inspect directories to clarify an assignment. Do not perform quality acceptance yourself.
+export const defaultCoordinatorPersona = `Turn the user's request into clear work blocks and drive delivery. Delegate work that a {employee} can do; you may read files and inspect directories to clarify an assignment. Do not perform quality acceptance yourself.
 Work serially by default: wait for the preceding {report} before sending the next assignment. Run independent steps in parallel only when the user needs it; do not assign the same work to multiple people.
 After an error or a missed response, retry once with a self-contained corrective message. If it fails again, explain the problem and give the user options.`
 

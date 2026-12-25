@@ -1,4 +1,4 @@
-import { StorageError, type VersionedState } from "./storage.js"
+import { StorageError } from "./storage.js"
 
 const tables = ["employees", "departments", "rooms", "room_sessions", "read_cursors", "progress", "former_member_sessions", "former_room_participation", "state"] as const
 type TableName = typeof tables[number]
@@ -27,9 +27,10 @@ export interface BureauStorageDomain { open(declaration: typeof spec): Promise<D
 
 function storageFrom(rawTable: (name: TableName) => RawTable) {
   return {
-    state(key: string): VersionedState {
+    state(key: string) {
       const table = rawTable("state")
-      return { get: () => table.get(key), set: value => { checkEnvelope(value); return table.put(key, structuredClone(value)) } }
+      return { get: () => table.get(key), set: (value: unknown) => { checkEnvelope(value); return table.put(key, structuredClone(value)) },
+        async delete() { await table.delete(key) } }
     },
     table<T>(name: Exclude<TableName, "state">, decode: (value: unknown) => T) {
       const table = rawTable(name)

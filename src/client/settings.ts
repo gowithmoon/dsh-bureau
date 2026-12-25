@@ -1,5 +1,5 @@
 import * as React from "react"
-import { labelKeys, labelLimit, type Labels } from "../shared/coordinator.js"
+import { labelKeys, labelLimit, type CoordinatorPersona, type Labels } from "../shared/coordinator.js"
 import { bureauSections, sectionLabel } from "./bureau-header.js"
 import { type Translate, useRequest } from "./coordinator.js"
 import { coordinatorRequest } from "./coordinator-request.js"
@@ -22,10 +22,18 @@ function RestoreIcon() {
   h("path", { d: "M4 5v5h5M4 10a8 8 0 1 1 1.4 7" }))
 }
 
-export function SettingsPanel({ current, defaults, edits, setEdits, setLabels, t }: {
+export function SettingsPanel({ current, defaults, edits, setEdits, setLabels, persona, setPersona, personaDraft, setPersonaDraft, t }: {
   current: Partial<Labels>; defaults: Labels; edits: Partial<Labels>; setEdits: React.Dispatch<React.SetStateAction<Partial<Labels>>>;
-  setLabels(value: Partial<Labels>): void; t: Translate
+  setLabels(value: Partial<Labels>): void; persona: CoordinatorPersona; setPersona(value: CoordinatorPersona): void;
+  personaDraft: string | undefined; setPersonaDraft(value: string | undefined): void; t: Translate
 }) {
+  return h("div", { className: "bureau-settings" },
+    h(DisplayLabels, { current, defaults, edits, setEdits, setLabels, t }),
+    h(PersonaEditor, { persona, setPersona, personaDraft, setPersonaDraft, coordinator: current.coordinator ?? defaults.coordinator, t }))
+}
+
+function DisplayLabels({ current, defaults, edits, setEdits, setLabels, t }: Pick<Parameters<typeof SettingsPanel>[0],
+  "current" | "defaults" | "edits" | "setEdits" | "setLabels" | "t">) {
   const id = React.useId()
   const inputRefs = React.useRef<Partial<Record<keyof Labels, HTMLInputElement | null>>>({})
   const [feedback, setFeedback] = React.useState<"saved" | "labelsRestored">()
@@ -49,7 +57,7 @@ export function SettingsPanel({ current, defaults, edits, setEdits, setLabels, t
     })
   }
 
-  return h("form", { className: "bureau-settings", noValidate: true, "aria-labelledby": `${id}-title`,
+  return h("form", { noValidate: true, "aria-labelledby": `${id}-title`,
     onSubmit: (event: React.FormEvent) => {
       event.preventDefault()
       if (request.busy) return
@@ -96,4 +104,37 @@ export function SettingsPanel({ current, defaults, edits, setEdits, setLabels, t
      button(t("save"), { type: "submit", variant: "primary", "aria-disabled": request.busy || undefined })),
   request.error && h("p", { className: "bureau-settings-error", role: "alert" }, request.error),
   h(InlineStatus, { message: feedback ? t(feedback) : undefined }))
+}
+
+function PersonaEditor({ persona, setPersona, personaDraft, setPersonaDraft, coordinator, t }:
+  Pick<Parameters<typeof SettingsPanel>[0], "persona" | "setPersona" | "personaDraft" | "setPersonaDraft" | "t"> & { coordinator: string }) {
+  const id = React.useId()
+  const request = useRequest(t)
+  const text = personaDraft ?? persona.text
+  return h("form", { className: "bureau-settings-persona", "aria-labelledby": `${id}-title`,
+    onSubmit: (event: React.FormEvent) => {
+      event.preventDefault()
+      if (request.busy || text === persona.text) return
+      void request.run(async signal => {
+        const result = await coordinatorRequest<{ persona: CoordinatorPersona }>(signal, { action: "persona.save", text })
+        if (signal.aborted) return
+        setPersona(result.persona)
+        setPersonaDraft(undefined)
+      })
+    },
+  },
+  h("h2", { id: `${id}-title`, className: "bureau-settings-title" },
+    h("label", { htmlFor: id }, t("personaTitle", { coordinator }))),
+  h("p", { id: `${id}-help`, className: "bureau-settings-help" },
+    t("personaHelp", { placeholders: labelKeys.map(key => `{${key}}`).join(", ") })),
+  h("textarea", { id, className: "bureau-input", rows: 6, value: text, readOnly: request.busy,
+    "aria-describedby": `${id}-help${request.error ? ` ${id}-error` : ""}`,
+    "aria-invalid": request.errorCode === "invalid_persona" || undefined,
+    onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+      request.clearError()
+      setPersonaDraft(event.target.value)
+    } }),
+  h("div", { className: "bureau-settings-actions" },
+    button(t("personaSave"), { type: "submit", variant: "primary", disabled: request.busy || text === persona.text })),
+  request.error && h("p", { id: `${id}-error`, className: "bureau-settings-error", role: "alert" }, request.error))
 }

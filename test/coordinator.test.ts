@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest"
 import { memoryBureauStorage } from "../src/host/bureau-storage.js"
-import { coordinatorLabels, createCoordinator } from "../src/host/coordinator.js"
+import { coordinatorLabels, coordinatorPersona, createCoordinator } from "../src/host/coordinator.js"
 
 function fixture(paths = ["/repo"]) {
   const storage = memoryBureauStorage()
@@ -11,6 +11,7 @@ function fixture(paths = ["/repo"]) {
   const create = vi.fn(async () => ({ sessionId: "sid", preset: "standard" }))
   const resume = vi.fn(async () => {})
   const connect = () => createCoordinator({
+    personaSettings: coordinatorPersona(async () => storage),
     labels: coordinatorLabels(async () => ({ ...storage, state(key) {
       const state = storage.state(key)
       return { ...state, async set(value) {
@@ -82,4 +83,28 @@ test("a failed single-label restore leaves all saved labels untouched", async ()
 
   await expect(facade.resetLabel("progress")).rejects.toThrow(failure)
   await expect(connect().labels()).resolves.toEqual(before)
+})
+
+test("the coordinator persona starts at the default and saves the raw template across a reopen", async () => {
+  const { facade, connect } = fixture()
+  const initial = await facade.readPersona()
+  expect(initial).toEqual({ text: initial.defaultText, defaultText: initial.defaultText, isDefault: true })
+  expect(initial.text).toContain("Delegate work that a {employee} can do")
+
+  const text = "  Give {employee} a brief before delegating.\n\tUse {unknown} as written.  "
+  await expect(facade.savePersona(text)).resolves.toEqual({ text, isDefault: false, defaultText: initial.defaultText })
+  await expect(connect().readPersona()).resolves.toEqual({ text, isDefault: false, defaultText: initial.defaultText })
+})
+
+test("invalid persona saves leave the previous setting intact, while whitespace clears it", async () => {
+  const { facade, connect } = fixture()
+  const initial = await facade.readPersona()
+  const text = "协".repeat(3999) + "🌙"
+  await expect(facade.savePersona(text)).resolves.toMatchObject({ text, isDefault: false })
+  for (const invalid of [null, "字".repeat(4001), "leading\u0000", "\f", "line\rbreak", "hidden\u0085"]) {
+    await expect(facade.savePersona(invalid)).rejects.toMatchObject({ code: "invalid_persona" })
+    await expect(facade.readPersona()).resolves.toMatchObject({ text, isDefault: false })
+  }
+  await expect(facade.savePersona(" \n\t　")).resolves.toEqual(initial)
+  await expect(connect().readPersona()).resolves.toEqual(initial)
 })

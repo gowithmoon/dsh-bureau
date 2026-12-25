@@ -1,17 +1,20 @@
 import { basename } from "node:path"
 import type { BureauStorage } from "./bureau-storage.js"
 import { createVersionedStore, StorageError } from "./storage.js"
-import { labelKeys, labelLimit, type CoordinatorBinding, type Labels, type Workspace } from "../shared/coordinator.js"
-import { renderCoordinatorPrompt } from "./prompts.js"
+import { coordinatorPersonaLimit, countCoordinatorPersona, labelKeys, labelLimit,
+  type CoordinatorBinding, type CoordinatorPersona, type Labels, type Workspace } from "../shared/coordinator.js"
+import { defaultCoordinatorPersona, renderCoordinatorPrompt } from "./prompts.js"
 
 export class CoordinatorError extends Error {
-  constructor(readonly code: "invalid_workspace" | "no_workspaces" | "session_not_found" | "invalid_labels" | "unknown_caller") { super(code) }
+  constructor(readonly code: "invalid_workspace" | "no_workspaces" | "session_not_found" | "invalid_labels" | "invalid_persona" | "unknown_caller") { super(code) }
 }
 
 interface Store<T> { read(): Promise<T>; update(fn: (value: T) => T): Promise<T> }
+interface PersonaSettings extends Store<string | null> { clear(): Promise<void> }
 interface Capabilities {
   bindings: Store<CoordinatorBinding[]>
   labels?: Store<Partial<Labels>>
+  personaSettings: PersonaSettings
   workspaces(): Promise<readonly Workspace[]>
   sessions: {
     create(cwd: string): Promise<{ sessionId: string; preset: string }>
@@ -57,6 +60,27 @@ export function coordinatorLabels(storage: () => Promise<BureauStorage>) {
   } })
 }
 
+export function coordinatorPersona(storage: () => Promise<BureauStorage>) {
+  const state = async () => (await storage()).state("coordinator-persona")
+  return createVersionedStore<string | null>({
+    get: async () => (await state()).get(), set: async value => (await state()).set(value),
+    delete: async () => (await state()).delete(),
+  }, { version: 1, initial: () => null, decode(value) {
+    if (value === null) return null
+    try { return decodePersona(value) } catch { throw new StorageError("storage_invalid") }
+  } })
+}
+
+function decodePersona(value: unknown): string | null {
+  if (typeof value !== "string" || countCoordinatorPersona(value) > coordinatorPersonaLimit ||
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(value)) throw new CoordinatorError("invalid_persona")
+  return value.trim() ? value : null
+}
+
+function personaSettings(text: string | null): CoordinatorPersona {
+  return { text: text ?? defaultCoordinatorPersona, isDefault: text === null, defaultText: defaultCoordinatorPersona }
+}
+
 export function createCoordinator(caps: Capabilities) {
   const workspaceName = (workspace: Workspace) => workspace.name || basename(workspace.path) || workspace.path
   async function binding(sessionId: string) {
@@ -80,8 +104,18 @@ export function createCoordinator(caps: Capabilities) {
         return next
       })
     },
+    async readPersona() { return personaSettings(await caps.personaSettings.read()) },
+    async savePersona(value: unknown) {
+      const text = decodePersona(value)
+      if (text === null) {
+        await caps.personaSettings.clear()
+        return personaSettings(null)
+      }
+      return personaSettings(await caps.personaSettings.update(() => text))
+    },
     async persona() {
-      return renderCoordinatorPrompt(await labels())
+      const [names, text] = await Promise.all([labels(), caps.personaSettings.read()])
+      return renderCoordinatorPrompt(names, text ?? defaultCoordinatorPersona)
     },
     async create(cwd: string) {
       const workspaces = await caps.workspaces()
