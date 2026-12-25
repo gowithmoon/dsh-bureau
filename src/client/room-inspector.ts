@@ -2,7 +2,7 @@ import * as React from "react"
 import type { Labels } from "../shared/coordinator.js"
 import type { MemberState } from "../shared/member-status.js"
 import { summarizeProgress } from "../shared/room-rules.js"
-import type { ProgressCard, ProgressStatus, RoomMemberSummary, WebRoomDetails } from "../shared/rooms.js"
+import type { ProgressCard, ProgressStatus, RoomMemberSummary, StopRoomResult, WebRoomDetails } from "../shared/rooms.js"
 import type { Translate } from "./coordinator.js"
 import { RoomAvatar } from "./room-avatar.js"
 import { useRoomEscapeLayer } from "./room-escape-context.js"
@@ -120,41 +120,51 @@ function InspectorProgress({ label, progress, t, date, language }: {
 }
 
 export function RoomInspector({ id, detail, labels, t, language, shown, focusParticipants, dismiss, busy, archivePending, mutationFailed, archive, restore, openTask,
-  openingApproval, failedApproval }: {
+  openingApproval, failedApproval, stop, stopPending, stopResult, stopFailed }: {
   id: string; detail: WebRoomDetails; labels: Labels; t: Translate; language: string
   shown: boolean; focusParticipants: boolean; dismiss(): void; busy: boolean; archivePending: boolean; mutationFailed: boolean; archive(): void; restore(): void;
   openTask(key: string, id: string): void; openingApproval?: string; failedApproval?: string
+  stop(): void; stopPending: boolean; stopResult?: StopRoomResult; stopFailed: boolean
 }) {
   const { room, participants } = detail
   const statusById = new Map(detail.memberStatus.map(member => [member.employeeId, member]))
-  const [confirming, confirm] = React.useState(false)
+  const [confirming, confirm] = React.useState<"stop" | "archive">()
   const archiveButton = React.useRef<HTMLButtonElement>(null)
+  const stopButton = React.useRef<HTMLButtonElement>(null)
   const cancelButton = React.useRef<HTMLButtonElement>(null)
   const closeButton = React.useRef<HTMLButtonElement>(null)
   const participantsHeading = React.useRef<HTMLHeadingElement>(null)
   const confirmation = React.useRef<HTMLDivElement>(null)
-  const restoreArchiveFocus = React.useRef(false)
+  const returnFocus = React.useRef<"stop" | "archive" | undefined>(undefined)
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
   React.useLayoutEffect(() => {
-    if (!restoreArchiveFocus.current) return
-    restoreArchiveFocus.current = false
-    const target = confirming ? cancelButton : archiveButton
+    if (!returnFocus.current) return
+    const target = confirming ? cancelButton : returnFocus.current === "stop" ? stopButton : archiveButton
+    returnFocus.current = undefined
     target.current?.focus()
   }, [confirming])
   React.useLayoutEffect(() => {
     if (shown) (focusParticipants ? participantsHeading : closeButton).current?.focus()
   }, [shown, focusParticipants])
-  const setConfirmation = React.useCallback((value: boolean) => {
-    restoreArchiveFocus.current = true
-    confirm(value)
-  }, [])
-  useRoomEscapeLayer("archive", () => {
-    if (!confirming || room.archived || !confirmation.current?.getClientRects().length) return false
-    if (!archivePending) setConfirmation(false)
+  React.useLayoutEffect(() => {
+    if (!shown || (confirming === "archive" && room.archived)) {
+      returnFocus.current = undefined
+      confirm(undefined)
+    }
+  }, [shown, room.archived, confirming])
+  function setConfirmation(action?: "stop" | "archive") {
+    returnFocus.current = action ?? confirming
+    confirm(action)
+  }
+  const stopUnavailable = !detail.stoppable || busy
+  useRoomEscapeLayer("confirmation", () => {
+    if (!confirming || !confirmation.current?.getClientRects().length) return false
+    if (!archivePending) setConfirmation()
     return true
   })
   function close() {
-    confirm(false)
+    returnFocus.current = undefined
+    confirm(undefined)
     dismiss()
   }
   return h("aside", { id, className: "bureau-room-inspector", "aria-label": t("roomDetails"), "data-bureau-room-inspector": shown },
@@ -179,12 +189,22 @@ export function RoomInspector({ id, detail, labels, t, language, shown, focusPar
   h("section", { className: "bureau-room-inspector-panel" }, h("h3", null, t("roomInformation")),
     h("dl", { className: "bureau-room-facts" }, h("dt", null, t("roomWorkspace")), h("dd", { className: "bureau-room-workspace" }, room.workspacePath),
       h("dt", null, t("roomCreatedAt")), h("dd", null, h("time", { dateTime: new Date(room.createdAt).toISOString() }, date.format(room.createdAt))))),
-  h("footer", { className: "bureau-room-inspector-panel bureau-room-inspector-end" },
-    room.archived ? button(t("roomRestore"), { disabled: busy, onClick: restore })
-      : confirming ? h(InlineConfirmation, { groupRef: confirmation, closeRef: cancelButton,
-        message: t("roomArchiveExplanation", labels), closeLabel: t("roomCancel"), confirmLabel: t("roomArchiveConfirm"),
-        closeDisabled: archivePending, confirmDisabled: busy, onClose: () => setConfirmation(false), onConfirm: archive })
-        : button(t("roomArchive"), { ref: archiveButton, variant: "danger", ghost: true, "aria-disabled": busy || undefined,
-          onClick: () => { if (!busy) setConfirmation(true) } }),
+   h("footer", { className: "bureau-room-inspector-panel bureau-room-inspector-end" },
+     confirming && (confirming === "stop" || !room.archived) ? h(InlineConfirmation, { groupRef: confirmation, closeRef: cancelButton,
+       message: t(confirming === "archive" ? "roomArchiveExplanation" : room.archived ? "roomStopArchivedExplanation" : "roomStopExplanation", labels),
+       closeLabel: t("roomCancel"), confirmLabel: t(confirming === "stop" ? "roomStopConfirm" : "roomArchiveConfirm"),
+       closeDisabled: archivePending, confirmDisabled: confirming === "stop" ? stopUnavailable : busy,
+       onClose: () => setConfirmation(), onConfirm: confirming === "stop" ? () => { setConfirmation(); stop() } : archive })
+       : h("div", { className: "bureau-room-inspector-actions" },
+         button(t("roomStop"), { ref: stopButton, variant: "danger", ghost: true, "aria-disabled": stopUnavailable || undefined,
+           onClick: () => { if (!stopUnavailable) setConfirmation("stop") } }),
+         room.archived ? button(t("roomRestore"), { disabled: busy, onClick: restore })
+           : button(t("roomArchive"), { ref: archiveButton, variant: "danger", ghost: true, "aria-disabled": busy || undefined,
+             onClick: () => { if (!busy) setConfirmation("archive") } })),
+     stopResult && h("p", { className: "bureau-room-list-note", role: "status" }, t(
+       stopResult.coordinator === "unavailable" || stopResult.members.some(member => member.result === "unavailable")
+         ? "roomStopPartial" : stopResult.stopped ? "roomStopDone" : "roomStopNothing", labels)),
+     stopFailed && h("p", { className: "bureau-room-list-note", role: "alert" }, t("roomStopFailed", labels)),
+     stopPending && h("p", { className: "bureau-room-list-note", role: "status" }, t("roomStopPending", labels)),
     mutationFailed && h("p", { className: "bureau-room-list-note", role: "alert" }, t("failed"))))
 }

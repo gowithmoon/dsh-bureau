@@ -151,7 +151,8 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
     isDirect: async id => id === "direct", workspaces: listWorkspaces,
     wake: request => task.wake(request), onTaskRemoved: id => task.release(id), taskStatus: (id, diagnostics) => task.status(id, diagnostics),
-    wasWakeHandedOff: readReceipt, stopTask: binding => task.stop(binding),
+    taskHasWork: binding => task.hasWork(binding),
+    wasWakeHandedOff: readReceipt, stopTask: binding => task.stop(binding), stopCoordinator: id => task.stopCoordinator(id),
   })
   let rooms = makeRooms()
   let startupGate: Promise<void> | undefined
@@ -258,6 +259,46 @@ it("cancels only the live member and active work, then resumes in the same sessi
   expect(owner.agent.followup).not.toHaveBeenCalled()
 })
 
+it("stops the room once, keeping the owner's inbox but clearing the member's", async () => {
+  const f = await fixture()
+  await f.rooms.postUserMessage(f.room.id, { content: "First assignment", mentions: [f.employeeId] })
+  const { sessionId } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
+  const member = f.agents.get(sessionId)!.agent
+  member.status = f.owner.agent.status = "running"
+  ;(member.inbox.nextTurn as unknown[]).push({ id: "member input" })
+  ;(f.owner.agent.inbox.nextTurn as unknown[]).push({ id: "owner input" })
+  for (const agent of [member, f.owner.agent]) vi.mocked(agent.cancel).mockImplementation((_cause, options) => {
+    if (!options?.keepInbox) (agent.inbox.nextTurn as unknown[]).length = 0
+    // Native status remains running until the aborted round has unwound.
+  })
+  await f.rooms.postUserMessage(f.room.id, { content: "Revoke both", mentions: [f.employeeId, "coordinator"] })
+
+  const [first, second] = await Promise.all([f.rooms.stopRoom(f.room.id), f.rooms.stopRoom(f.room.id)])
+  expect(first).toEqual({ stopped: true, members: [{ employeeId: f.employeeId, result: "stopped" }],
+    coordinator: "stopped", coordinatorWoken: false })
+  expect(second.stopped).toBe(false)
+  expect(member.cancel).toHaveBeenCalledExactlyOnceWith({ kind: "user" }, { keepInbox: false })
+  expect(member.inbox.nextTurn).toEqual([])
+  expect(f.owner.agent.cancel).toHaveBeenCalledExactlyOnceWith({ kind: "user" }, { keepInbox: true })
+  expect(f.owner.agent.inbox.nextTurn).toEqual([{ id: "owner input" }])
+  expect((await f.rooms.readMessages(f.room.id, { afterSeq: 2 })).messages).toMatchObject([
+    { kind: "system", senderKind: "system", content: "用户停止了全部工作" },
+  ])
+  f.idle(member)
+  f.idle(f.owner.agent)
+  await f.rooms.recoverWake(f.room.id, f.employeeId)
+  await f.rooms.recoverWake(f.room.id, "coordinator")
+  expect(member.followup).toHaveBeenCalledTimes(1)
+  expect(f.owner.agent.followup).not.toHaveBeenCalled()
+  f.owner.agent.status = "running"
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: false, coordinator: "idle" })
+  expect(f.owner.agent.cancel).toHaveBeenCalledTimes(1)
+  expect((await f.rooms.readMessages(f.room.id, { afterSeq: 2 })).messages).toHaveLength(1)
+  await f.rooms.postUserMessage(f.room.id, { content: "New work", mentions: [f.employeeId] })
+  expect(member.followup).toHaveBeenCalledTimes(2)
+  expect(f.create).toHaveBeenCalledTimes(1)
+})
+
 it("stops background-only work in an archived task without changing its previous turn outcome", async () => {
   const f = await fixture()
   await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
@@ -277,6 +318,64 @@ it("stops background-only work in an archived task without changing its previous
   await f.rooms.postUserMessage(f.room.id, { content: "Resume", mentions: [f.employeeId] })
   f.startTurn(agent.agent, 2)
   expect((await f.rooms.detailsWithMemberStatus(f.room.id)).status.members[0]?.stopped).toBeUndefined()
+})
+
+it("reports stoppable work without opening cold sessions or counting the owner's turn alone", async () => {
+  const f = await fixture()
+  const stoppable = async () => (await f.rooms.detailsWithMemberStatus(f.room.id)).stoppable
+  f.owner.agent.status = "running"
+  expect(await stoppable()).toBe(false)
+  await f.rooms.postUserMessage(f.room.id, { content: "Pending owner wake" })
+  expect(await stoppable()).toBe(true)
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: true, coordinator: "stopped" })
+  expect(await stoppable()).toBe(false)
+
+  await f.rooms.postUserMessage(f.room.id, { content: "Delegate", mentions: [f.employeeId] })
+  const { sessionId } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
+  const task = f.agents.get(sessionId)!.agent
+  expect(await stoppable()).toBe(false)
+  task.status = "running"
+  expect(await stoppable()).toBe(true)
+  await f.rooms.postUserMessage(f.room.id, { content: "Pending member wake", mentions: [f.employeeId] })
+  task.status = "idle"
+  expect(await stoppable()).toBe(true)
+  await f.rooms.recoverWake(f.room.id, f.employeeId)
+  const inbox = task.inbox.nextTurn as unknown[]
+  inbox.push({ id: "native input" })
+  expect(await stoppable()).toBe(true)
+  inbox.length = 0
+  f.jobs.mockReturnValue([{ id: "job", owner: sessionId, status: "running" }])
+  expect(await stoppable()).toBe(true)
+  f.jobs.mockReturnValue([])
+  f.subagents.mockResolvedValue([{ id: "child", kind: "child", activity: "running", parentId: sessionId }])
+  expect(await stoppable()).toBe(true)
+  await f.rooms.archive(f.room.id)
+  expect(await stoppable()).toBe(true)
+  f.subagents.mockResolvedValue([])
+  expect(await stoppable()).toBe(false)
+  expect(f.readNative).not.toHaveBeenCalled()
+})
+
+it("can stop an archived room with partial failures without retrying a child that is still settling", async () => {
+  const f = await fixture()
+  const { changedEmployees: [peer] } = await (await f.bureau.directory()).setEmployees([{ name: "Jules" }])
+  await f.rooms.addParticipants("owner", f.room.id, [peer!.id])
+  await f.rooms.postUserMessage(f.room.id, { content: "Work", mentions: [f.employeeId, peer!.id] })
+  const { sessionId: failed } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
+  const { sessionId: working } = (await f.rooms.taskSessionFor(f.room.id, peer!.id))!
+  f.agents.get(failed)!.agent.status = f.owner.agent.status = "running"
+  vi.mocked(f.agents.get(failed)!.agent.cancel).mockImplementation(() => { throw new Error("member unavailable") })
+  vi.mocked(f.owner.agent.cancel).mockImplementation(() => { throw new Error("owner unavailable") })
+  f.subagents.mockImplementation(async id => id === working ? [{ id: "child", kind: "child", activity: "running", parentId: working }] : [])
+  await f.rooms.archive(f.room.id)
+  expect(f.interrupt).not.toHaveBeenCalled()
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).stoppable).toBe(true)
+  expect(await f.rooms.stopRoom(f.room.id)).toEqual({ stopped: true, coordinator: "unavailable", coordinatorWoken: false,
+    members: [{ employeeId: f.employeeId, result: "unavailable" }, { employeeId: peer!.id, result: "stopped" }] })
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: false })
+  expect(f.interrupt).toHaveBeenCalledExactlyOnceWith("child", { kind: "user" })
+  expect((await f.rooms.details(f.room.id)).room.archived).toBe(true)
+  expect((await f.rooms.readMessages(f.room.id, { afterSeq: 1 })).messages).toMatchObject([{ kind: "system" }])
 })
 
 it("does not load a cold task to stop it, but still revokes its pending wake", async () => {

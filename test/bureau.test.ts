@@ -249,7 +249,7 @@ test("serves employee task sessions only via an authenticated same-origin owner 
 })
 
 async function withRoute(path: string, run: (request: (query?: string, init?: RequestInit) => Promise<Response>) => Promise<void>,
-  seed: Parameters<typeof boot>[1] = seedWork) {
+  seed: Parameters<typeof boot>[1] = seedWork, throughGateway = false) {
   type Handler = (req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string } }) => Promise<void>
   const server = createServer()
   const inject = ((deps: string[], setup: (value: unknown) => void) => {
@@ -261,6 +261,11 @@ async function withRoute(path: string, run: (request: (query?: string, init?: Re
         const handler = route.handler
         server.on("request", (req, res) => {
           const kind = req.headers["x-test-peer"]
+          // Match the DSH web gateway for tests opting into its required-auth boundary.
+          if (throughGateway && typeof kind !== "string") {
+            res.writeHead(401).end()
+            return
+          }
           void handler(req, res, typeof kind === "string" ? { principal: { kind } } : undefined)
         })
         return () => {}
@@ -337,6 +342,28 @@ test.each([
     expect(ownerWrite.status).toBe(200)
     expect(await ownerWrite.json()).toMatchObject({ id: "room", title: "Renamed" })
   })
+})
+
+test("only a same-origin owner can stop work through the room route, including when archived", async () => {
+  await withRoute(roomsPath, async request => {
+    const post = (headers: Record<string, string>, action = "stop", roomId = "room") => request(undefined, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-bureau-request": "1", ...headers },
+      body: JSON.stringify({ action, roomId }),
+    })
+    expect((await post({})).status).toBe(401)
+    expect((await post({ ...ownerHeaders, "x-test-peer": "guest" })).status).toBe(403)
+    expect((await post({ ...ownerHeaders, "sec-fetch-site": "cross-site" })).status).toBe(403)
+    expect((await post({ ...ownerHeaders, "x-bureau-request": "0" })).status).toBe(403)
+    expect((await post(ownerHeaders, "stop", "missing")).status).toBe(404)
+    expect((await post(ownerHeaders, "archive")).status).toBe(200)
+    const response = await post(ownerHeaders)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ stopped: false, members: [{ employeeId: "member", result: "unavailable" },
+      { employeeId: "deleted", result: "nothing_to_stop" }],
+      coordinator: "idle", coordinatorWoken: false })
+    const detail = await request("?id=room", { headers: ownerHeaders })
+    expect(await detail.json()).toMatchObject({ room: { archived: true }, stoppable: false })
+  }, seedWork, true)
 })
 
 async function seedWork(tables: Map<string, Map<string, unknown>>, home: string) {

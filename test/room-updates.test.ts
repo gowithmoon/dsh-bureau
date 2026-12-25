@@ -44,7 +44,7 @@ it("rereads the active detail and the list approval marker on room events, while
   let list: WebRoomListItem[] | undefined
   vi.stubGlobal("fetch", async (url: URL) => {
     const waiting = state === "awaiting_approval"
-    return url.searchParams.has("id") ? Response.json({ room: { id: "launch" }, participants: [{ id: "lin" }], progress: null,
+    return url.searchParams.has("id") ? Response.json({ room: { id: "launch" }, participants: [{ id: "lin" }], progress: null, stoppable: state !== "idle",
       memberStatus: [{ employeeId: "lin", sessionId: "task", disabled: false, state, queuedWakes: 0,
         ...(waiting && { pendingApprovalToolName: "bash" }) }] }) : Response.json([{ id: "launch", hasPendingApproval: waiting }])
   })

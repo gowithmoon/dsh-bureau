@@ -191,6 +191,7 @@ export const roomWorkbenchStyles = `
 .bureau-room-facts dd + dt { margin-block-start: 6px; }
 .bureau-room-workspace { font-family: var(--ds-font-family-code); }
 .bureau-room-inspector-end { margin-block-start: auto; }
+.bureau-room-inspector-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 @container bureau-page (max-width: 1060px) {
   .bureau-workbench .bureau-rooms { grid-template-columns: 240px minmax(0, 1fr); }

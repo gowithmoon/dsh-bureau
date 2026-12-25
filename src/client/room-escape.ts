@@ -1,4 +1,4 @@
-const order = ["mention", "archive", "rename", "inspector"] as const
+const order = ["mention", "confirmation", "rename", "inspector"] as const
 export type RoomEscapeLayer = typeof order[number]
 
 export function createRoomEscape() {

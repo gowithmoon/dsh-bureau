@@ -37,8 +37,16 @@ export type RoomMemberSummary = Pick<MemberStatus, "employeeId" | "sessionId" | 
   pendingApprovalToolName?: string
   pendingApprovalAskedAt?: number
 }
-export type WebRoomDetails = RoomDetails & { memberStatus: RoomMemberSummary[] }
+export type WebRoomDetails = RoomDetails & { memberStatus: RoomMemberSummary[]; stoppable: boolean }
 export type WebRoomListItem = RoomListItem & { hasPendingApproval: boolean }
+
+export type StopMemberResult = "stopped" | "nothing_to_stop" | "unavailable"
+export interface StopRoomResult {
+  stopped: boolean
+  members: { employeeId: string; result: StopMemberResult }[]
+  coordinator: "stopped" | "idle" | "unavailable"
+  coordinatorWoken: boolean
+}
 
 export type WakeWarning = "wake_failed" | "session_unavailable"
 export const progressStatuses = ["pending", "running", "done", "blocked", "failed"] as const

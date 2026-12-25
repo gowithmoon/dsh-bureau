@@ -1,7 +1,7 @@
 import * as React from "react"
 import type { Labels, CoordinatorSnapshot } from "../shared/coordinator.js"
 import type { DirectorySnapshot, Language } from "../shared/directory.js"
-import type { Room, WebRoomDetails, WebRoomListItem } from "../shared/rooms.js"
+import type { Room, StopRoomResult, WebRoomDetails, WebRoomListItem } from "../shared/rooms.js"
 import { RoomMessages, type RoomDirectory, type RoomThreadMemory } from "./room-activity.js"
 import type { Translate } from "./coordinator.js"
 import { openRoomOwner, openRoomTask, type RoomOwnerOpenError } from "./coordinator-request.js"
@@ -186,8 +186,9 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
   const [title, setTitle] = React.useState("")
   const [renamed, setRenamed] = React.useState(false)
   const [detailFailed, setDetailFailed] = React.useState(false)
-  const [failure, setFailure] = React.useState<RoomAction["action"] | { message: RoomOwnerOpenError; retry: () => void }>()
-  const [operation, setOperation] = React.useState<"open" | RoomAction["action"]>()
+  const [failure, setFailure] = React.useState<"stop" | RoomAction["action"] | { message: RoomOwnerOpenError; retry: () => void }>()
+  const [operation, setOperation] = React.useState<"open" | "stop" | RoomAction["action"]>()
+  const [stopResult, setStopResult] = React.useState<StopRoomResult>()
   const [approval, setApproval] = React.useState<{ key: string; phase: "opening" | "failed" }>()
   const busy = operation !== undefined || approval?.phase === "opening"
   const [revision, reload] = React.useReducer((x: number) => x + 1, 0)
@@ -293,6 +294,14 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     edit(false); reload(); updateRoom({ id, archived: true }, "send-rejected")
   }
   const restore = () => mutate({ action: "restore", roomId: id })
+  const stop = () => void run("stop", async signal => {
+    setStopResult(undefined)
+    const result = await requestRoom<StopRoomResult>(signal, { action: { action: "stop", roomId: id } })
+    if (signal.aborted) return
+    detailRefresh.cancel()
+    setStopResult(result)
+    reload()
+  })
   async function openTask(key: string, sessionId: string) {
     if (pending.current || !detail?.memberStatus.some(member => approvalKey(member) === key)) return
     const controller = new AbortController()
@@ -353,8 +362,9 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
          failure === "restore" && h("span", { role: "alert" }, t("failed"))),
        detail && h(RoomMessages, { detail, labels, t, language, activity, visible: showThread, memory, directory, onArchived })),
     detail && h(RoomInspector, { id: inspectorId, detail, labels, t, language,
-        shown: showInspector, focusParticipants: inspector === "approval", dismiss: closeInspector, busy: busy || editing, archivePending: operation === "archive",
-       mutationFailed: failure === "archive" || failure === "restore",
+         shown: showInspector, focusParticipants: inspector === "approval", dismiss: closeInspector, busy: busy || editing, archivePending: operation === "archive",
+        mutationFailed: failure === "archive" || failure === "restore",
+         stop, stopPending: operation === "stop", stopResult, stopFailed: failure === "stop",
         archive: () => mutate({ action: "archive", roomId: id }), restore, openTask,
         openingApproval: currentApproval?.phase === "opening" ? currentApproval.key : undefined,
         failedApproval: currentApproval?.phase === "failed" ? currentApproval.key : undefined }))

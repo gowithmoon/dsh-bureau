@@ -5,7 +5,8 @@ import type { createBureau } from "./bureau.js"
 import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import type { MemberAgent } from "./member-access.js"
 import { installRoomTools } from "./room-tools.js"
-import type { RoomWake, StopMemberResult, WakeWarning } from "./rooms.js"
+import type { RoomWake, TaskStopOutcome, WakeWarning } from "./rooms.js"
+import type { StopRoomResult } from "../shared/rooms.js"
 import { silentText, type BureauLanguage } from "./silent-text.js"
 import { createTaskStatus, type NativeEvent } from "./task-status.js"
 
@@ -94,7 +95,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   let releaseSession: ((id: string) => void) | undefined
   let readWakeReceipt: ((id: string, sessionId: string) => Promise<boolean>) | undefined
   let readStatus: ReturnType<typeof createTaskStatus>["read"] | undefined
-  let stopTask: ((target: { sessionId: string; workspacePath: string }) => Promise<StopMemberResult>) | undefined
+  let stopTask: ((target: { sessionId: string; workspacePath: string }) => Promise<TaskStopOutcome>) | undefined
+  let taskHasWork: ((target: { sessionId: string; workspacePath: string }) => Promise<boolean>) | undefined
+  let stopCoordinator: ((id: string) => StopRoomResult["coordinator"]) | undefined
   const handedOff = new Map<string, string>()
   host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
     const coordinators = coordinatorBindings(bureau.storage)
@@ -113,6 +116,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     // External providers do not have a local Session, so the catalog cannot
     // determine their activity. Keep only the currently observed run epochs.
     const externalRuns = new Map<string, SubagentRun>()
+    // DSH remains running while a cancelled driver unwinds. Signal each live
+    // turn only once, without waiting inside the membership queue.
+    const cancelled = new WeakSet<SessionAgent>()
+    const interrupted = new Map<string, SessionAgent>()
     let observingRooms: Rooms | undefined
     let live = true
     async function openRooms() {
@@ -161,31 +168,70 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const jobs = ctx.get("jobs") as Jobs | undefined
       return { ...snapshot, background: { subagents, jobs: runningJobs(jobs, id).map(backgroundIdentity) } }
     }
+    const liveAgent = (id: string) => ctx.agents.list().find(item => item.id === id)
+    const idleInbox = (agent: SessionAgent) => !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length
+    const liveTask = (agent: SessionAgent, sessionId: string, workspacePath: string) =>
+      !unavailable.has(agent) && agent.session.header.id === sessionId && agent.session.header.cwd === workspacePath
+    async function activeChildren(agent: SessionAgent, service: Subagents | undefined, tolerateFailure: boolean) {
+      const children = await runningSubagents(service, agent.id, externalRuns, tolerateFailure)
+      for (const [id, owner] of interrupted) if (owner === agent && !children.some(child => child.id === id)) interrupted.delete(id)
+      return children.filter(child => !interrupted.has(child.id))
+    }
+    taskHasWork = async ({ sessionId, workspacePath }) => {
+      const agent = liveAgent(sessionId)
+      if (!agent || !liveTask(agent, sessionId, workspacePath)) return false
+      if ((agent.status === "running" && !cancelled.has(agent)) || !idleInbox(agent)) return true
+      const jobs = ctx.get("jobs") as Jobs | undefined
+      try { if (runningJobs(jobs, sessionId).length) return true } catch { /* still check subagents */ }
+      const subagents = ctx.get("subagents") as Subagents | undefined
+      return (await activeChildren(agent, subagents, true)).length > 0
+    }
     stopTask = async ({ sessionId, workspacePath }) => {
-      const agent = ctx.agents.list().find(item => item.id === sessionId)
-      if (!agent) return "nothing_to_stop"
-      if (unavailable.has(agent) || agent.session.header.id !== sessionId || agent.session.header.cwd !== workspacePath) return "unavailable"
+      const agent = liveAgent(sessionId)
+      if (!agent) return { stopped: false }
+      if (!liveTask(agent, sessionId, workspacePath))
+        return { stopped: false, unavailable: true }
       let stopped = false
       let failed = false
-      if (agent.status === "running" || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) {
-        try { agent.cancel({ kind: "user" }, { keepInbox: false }); stopped = true }
-        catch { failed = true }
+      const running = agent.status === "running" && !cancelled.has(agent)
+      let active = running || !idleInbox(agent)
+      if (active) {
+        try {
+          if (running) cancelled.add(agent)
+          agent.cancel({ kind: "user" }, { keepInbox: false }); stopped = true
+        }
+        catch { cancelled.delete(agent); failed = true }
       }
       try {
         const jobs = ctx.get("jobs") as Jobs | undefined
         for (const job of runningJobs(jobs, sessionId)) {
+          active = true
           try { if (jobs!.kill(job.id, sessionId, "User stopped task") === "requested") stopped = true }
           catch { failed = true }
         }
       } catch { failed = true }
       try {
         const service = ctx.get("subagents") as Subagents | undefined
-        for (const child of await runningSubagents(service, sessionId, externalRuns, false)) {
-          try { service!.interrupt(child.id, { kind: "user" }); stopped = true }
-          catch { failed = true }
+        for (const child of await activeChildren(agent, service, false)) {
+          active = true
+          try {
+            interrupted.set(child.id, agent)
+            service!.interrupt(child.id, { kind: "user" }); stopped = true
+          } catch { interrupted.delete(child.id); failed = true }
         }
       } catch { failed = true }
-      return failed ? "unavailable" : stopped ? "stopped" : "nothing_to_stop"
+      return { stopped, active, unavailable: failed }
+    }
+    stopCoordinator = id => {
+      const agent = liveAgent(id)
+      if (!agent) return "idle"
+      if (unavailable.has(agent) || agent.session.header.id !== id) return "unavailable"
+      if (agent.status !== "running" || cancelled.has(agent)) return "idle"
+      try {
+        cancelled.add(agent)
+        agent.cancel({ kind: "user" }, { keepInbox: true })
+        return "stopped"
+      } catch { cancelled.delete(agent); return "unavailable" }
     }
     readWakeReceipt = async (id, sessionId) => {
       if (handedOff.get(id) === sessionId) return true
@@ -434,11 +480,28 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (live) console.error("Bureau could not restore a task session scope", { sessionId: agent.id })
     })
     ctx.on("agent/created", async ({ agent }) => { await attachOnLifecycle(agent); return undefined })
-    ctx.on("agent/disposed", ({ agent }) => { detach(agent) })
-    ctx.on("subagent/start", ({ runId, parentSessionId, id, local }) => {
-      if (live && !local) externalRuns.set(runId, { runId, parentSessionId, id, local })
+    ctx.on("agent/disposed", ({ agent }) => {
+      for (const [id, owner] of interrupted) if (owner === agent) interrupted.delete(id)
+      detach(agent)
     })
-    ctx.on("subagent/end", ({ runId }) => { externalRuns.delete(runId) })
+    ctx.on("subagent/start", ({ runId, parentSessionId, id, local }) => {
+      interrupted.delete(id)
+      if (live && !local) externalRuns.set(runId, { runId, parentSessionId, id, local })
+      if (live) {
+        const parent = liveAgent(parentSessionId)
+        const roomId = parent && provenanceTask(parent.session)?.roomId
+        if (roomId) memberStatusChanged?.(roomId)
+      }
+    })
+    ctx.on("subagent/end", ({ runId, parentSessionId, id }) => {
+      externalRuns.delete(runId)
+      interrupted.delete(id)
+      if (live) {
+        const parent = liveAgent(parentSessionId)
+        const roomId = parent && provenanceTask(parent.session)?.roomId
+        if (roomId) memberStatusChanged?.(roomId)
+      }
+    })
     const recoverSoon = (sessionId: string) => {
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
@@ -457,7 +520,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (!live) return
       status.update(session, event)
       const attached = tasks.get(session)
-      if (attached && (event.type === "turn/start" || event.type === "turn/end" || event.type === "approval/asked" || event.type === "approval/decided"))
+      if (attached && (event.type === "turn/start" || event.type === "turn/end" || event.type === "approval/asked" || event.type === "approval/decided" ||
+        event.type === "job/registered" || event.type === "job/settled" || event.type === "agent/inbox/spliced"))
         memberStatusChanged?.(attached.roomId)
       if (event.type !== "turn/start" && event.type !== "step/start" && event.type !== "turn/end") return
       const task = attached ?? provenanceTask(session)
@@ -497,7 +561,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (!live) return
       const roomId = tasks.get(agent.session)?.roomId
       if (roomId) memberStatusChanged?.(roomId)
-      if (status === "idle") recoverSoon(agent.id)
+      if (status === "idle") { cancelled.delete(agent); recoverSoon(agent.id) }
     })
     ctx.effect(() => {
       void openRooms().then(async () => {
@@ -513,9 +577,12 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         readWakeReceipt = undefined
         readStatus = undefined
         stopTask = undefined
+        taskHasWork = undefined
+        stopCoordinator = undefined
         coldReads.clear()
         coldReceipts.clear()
         externalRuns.clear()
+        interrupted.clear()
         handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
       }
@@ -523,7 +590,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   })
   return {
     status: (id: string, diagnostics?: boolean) => readStatus?.(id, diagnostics) ?? Promise.resolve({ running: false }),
-    stop: (target: { sessionId: string; workspacePath: string }) => stopTask?.(target) ?? Promise.resolve("unavailable" as const),
+    stop: (target: { sessionId: string; workspacePath: string }) => stopTask?.(target) ?? Promise.resolve({ stopped: false, unavailable: true }),
+    hasWork: (target: { sessionId: string; workspacePath: string }) => taskHasWork?.(target) ?? Promise.resolve(false),
+    stopCoordinator: (id: string) => stopCoordinator?.(id) ?? "unavailable",
     wasWakeHandedOff: (wakeId: string, sessionId: string) => readWakeReceipt?.(wakeId, sessionId) ?? false,
     wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
     release: (id: string) => releaseSession?.(id),
