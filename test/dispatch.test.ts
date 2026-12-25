@@ -107,6 +107,8 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
     "agent/disposed"?: (event: { agent: Agent }) => void | Promise<undefined>
     "agent/status"?: (event: { agent: Agent; status: Agent["status"] }) => void
     "agent/inbox/claimed"?: (event: { agent: Agent; message: Parameters<Agent["followup"]>[0]; turn: number }) => void
+    "subagent/start"?: (event: { runId: string; provider: string; parentSessionId: string; id: string; local: boolean }) => void
+    "subagent/end"?: (event: { runId: string; provider: string; parentSessionId: string; id: string; local: boolean; stopReason: string }) => void
     "session/event"?: Parameters<Extract<Host["on"], (event: "session/event", callback: never) => unknown>>[1]
   } = {}
   const member = createMemberAttachment({ effect: acquire => cleanup.push(acquire()), get: () => undefined }, storage)
@@ -123,7 +125,7 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   let disposeTask: () => void
   const readNative = vi.fn(async (_id: string): Promise<{ events: Awaited<ReturnType<Agent["session"]["readEvents"]>> }> => ({ events: [] }))
   const jobs = vi.fn((_owner: string): { id: string; owner?: string; label?: string; status: string }[] => [])
-  const subagents = vi.fn(async (_owner: string): Promise<{ id: string; kind: string; label?: string; activity?: string }[]> => [])
+  const subagents = vi.fn(async (_owner: string): Promise<{ id: string; kind: string; label?: string; activity?: string; mode?: string; parentId?: string }[]> => [])
   const flush = vi.fn<Host["sessions"]["flush"]>(async () => true)
   const host: Host = {
     get: key => key === "jobs" ? { list: jobs } : key === "subagents" ? { listDescendants: subagents } : undefined,
@@ -1105,6 +1107,40 @@ it("stops reporting a finished subagent on the next query of its unloaded parent
     expect(f.create).not.toHaveBeenCalled()
     expect(f.flush).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
+})
+
+it("reports external subagents only while an observed owned activation is running", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  const sessionId = "unloaded-lin"
+  await f.rooms.bindRoomSession(f.room.id, f.employeeId, sessionId)
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0].background.subagents
+  f.subagents.mockResolvedValue([
+    { id: "local-parent", kind: "child", activity: "running", parentId: sessionId, label: "Local review" },
+    { id: "external-nested", kind: "child", mode: "external", activity: "inactive", parentId: "local-parent", label: "External review" },
+    { id: "unknown-epoch", kind: "child", mode: "external", activity: "inactive", parentId: sessionId },
+  ])
+  expect(await query()).toEqual([{ id: "local-parent", label: "Local review" }])
+  const direct = { runId: "run-1", provider: "extension", parentSessionId: sessionId, id: "external-direct", local: false }
+  const nested = { ...direct, runId: "run-2", parentSessionId: "local-parent", id: "external-nested" }
+  f.listeners["subagent/start"]?.(direct)
+  f.listeners["subagent/start"]?.(nested)
+  f.listeners["subagent/start"]?.({ ...direct, runId: "run-3", parentSessionId: "owner", id: "unrelated" })
+  const replacement = { ...direct, runId: "run-4" }
+  f.listeners["subagent/start"]?.(replacement)
+  f.listeners["subagent/end"]?.({ ...direct, stopReason: "completed" })
+  const running = await query()
+  expect(running).toHaveLength(3)
+  expect(running).toEqual(expect.arrayContaining([
+    { id: "local-parent", label: "Local review" }, { id: "external-nested", label: "External review" }, { id: "external-direct" },
+  ]))
+  f.listeners["subagent/end"]?.({ ...nested, stopReason: "error" })
+  f.listeners["subagent/end"]?.({ ...replacement, stopReason: "aborted" })
+  expect(await query()).toEqual([{ id: "local-parent", label: "Local review" }])
+  expect(f.resolve).not.toHaveBeenCalled()
+  expect(f.create).not.toHaveBeenCalled()
 })
 
 it("does not repeatedly open an unavailable cold log, but recovers after a bounded retry delay", async () => {

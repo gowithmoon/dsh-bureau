@@ -33,12 +33,27 @@ function isConfirmedNativeLoss(error: unknown) {
 }
 interface BackgroundRow { id: string; label?: string }
 interface Jobs { list(owner: string): readonly (BackgroundRow & { owner?: string; status: string })[] }
-interface Subagents { listDescendants(owner: string): Promise<readonly (BackgroundRow & { kind: string; activity?: string })[]> }
+interface SubagentRun { runId: string; parentSessionId: string; id: string; local: boolean }
+interface Subagents { listDescendants(owner: string): Promise<readonly (BackgroundRow & {
+  kind: string; activity?: string; mode?: string; parentId?: string
+})[]> }
 const backgroundIdentity = ({ id, label }: BackgroundRow) => ({ id, ...(label !== undefined && { label }) })
-async function runningSubagents(ctx: TaskContext, id: string): Promise<MemberBackground["subagents"]> {
+async function runningSubagents(ctx: TaskContext, id: string, externalRuns: ReadonlyMap<string, SubagentRun>): Promise<MemberBackground["subagents"]> {
   const subagents = ctx.get("subagents") as Subagents | undefined
   const children = await subagents?.listDescendants(id).catch(() => []) ?? []
-  return children.filter(child => child.kind === "child" && child.activity === "running").map(backgroundIdentity)
+  const catalog = new Map(children.filter(child => child.kind === "child").map(child => [child.id, child]))
+  const running = new Map<string, BackgroundRow>()
+  for (const child of catalog.values()) {
+    if (child.mode !== "external" && child.activity === "running") running.set(child.id, backgroundIdentity(child))
+  }
+  for (const run of externalRuns.values()) {
+    const parent = catalog.get(run.parentSessionId)
+    if (run.parentSessionId !== id && !parent) continue
+    const child = catalog.get(run.id)
+    if (child && child.parentId !== run.parentSessionId) continue
+    running.set(run.id, backgroundIdentity(child ?? run))
+  }
+  return [...running.values()]
 }
 interface TaskContext {
   get(key: string): unknown
@@ -48,6 +63,7 @@ interface TaskContext {
   on(event: "agent/status", callback: (event: { agent: SessionAgent; status: SessionAgent["status"] }) => void): unknown
   on(event: "agent/inbox/claimed", callback: (event: { agent: SessionAgent; message: { id: string }; turn: number }) => void): unknown
   on(event: "agent/inbox/discarded", callback: (event: { agent: SessionAgent; message: { id: string } }) => void): unknown
+  on(event: "subagent/start" | "subagent/end", callback: (event: SubagentRun) => void): unknown
   on(event: "session/event", callback: (session: SessionAgent["session"], event: NativeEvent) => void): unknown
   sessions: { flush(session: SessionAgent["session"]): Promise<boolean> }
   agents: { list(): readonly SessionAgent[] }
@@ -84,6 +100,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const tasks = new WeakMap<SessionAgent["session"], Task>()
     const rounds = new WeakMap<SessionAgent["session"], Round>()
     const pendingScopes = new WeakMap<SessionAgent["session"], SessionAgent>()
+    // External providers do not have a local Session, so the catalog cannot
+    // determine their activity. Keep only the currently observed run epochs.
+    const externalRuns = new Map<string, SubagentRun>()
     let observingRooms: Rooms | undefined
     let live = true
     async function openRooms() {
@@ -127,7 +146,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const status = createTaskStatus(readCold)
     readStatus = async (id, diagnostics = true) => {
       if (!diagnostics) return status.read(id, false)
-      const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(ctx, id)])
+      const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(ctx, id, externalRuns)])
       const jobs = ctx.get("jobs") as Jobs | undefined
       return { ...snapshot, background: { subagents,
         jobs: (jobs?.list(id) ?? []).filter(job => job.owner === id && job.status === "running").map(backgroundIdentity) } }
@@ -372,6 +391,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     })
     ctx.on("agent/created", async ({ agent }) => { await attachOnLifecycle(agent); return undefined })
     ctx.on("agent/disposed", ({ agent }) => { detach(agent) })
+    ctx.on("subagent/start", ({ runId, parentSessionId, id, local }) => {
+      if (live && !local) externalRuns.set(runId, { runId, parentSessionId, id, local })
+    })
+    ctx.on("subagent/end", ({ runId }) => { externalRuns.delete(runId) })
     const recoverSoon = (sessionId: string) => {
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
@@ -448,6 +471,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         readStatus = undefined
         coldReads.clear()
         coldReceipts.clear()
+        externalRuns.clear()
         handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
       }
