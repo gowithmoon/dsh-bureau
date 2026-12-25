@@ -64,9 +64,17 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   let failBindingWrite = false
   let failBindingDelete = false
   let failRoomWrite = false
+  let onDepartmentRead: (() => void) | undefined
   const state: BureauStorage = { ...memory, table(name, decode) {
     const table = memory.table(name, decode)
-    return { ...table, async delete(key) {
+    return { ...table, entries() {
+      if (name === "departments" && onDepartmentRead) {
+        const notify = onDepartmentRead
+        onDepartmentRead = undefined
+        notify()
+      }
+      return table.entries()
+    }, async delete(key) {
       if (name === "room_sessions" && failBindingDelete) {
         failBindingDelete = false
         throw new Error("room session store delete failed")
@@ -132,7 +140,7 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   })
   const directory = createDirectory({ storage: state, skills: { list: async () => [{ name: "review", description: "Review a change" }] }, mcp: { list: async () => ["tracker"] },
     async onEmployeeDelete(id) { deletionReached?.(); await directs.removeEmployee(id); await rooms.removeEmployee(id) } })
-  const onChange = vi.fn<(roomId: string) => void>()
+  const onChange = vi.fn<(roomId: string) => void>(id => events?.publish(id))
   const makeRooms = () => createRooms({ storage: state, directory, messages, onChange,
     isCoordinator: async id => (await bindings.read()).some(row => row.sessionId === id),
     isDirect: async id => id === "direct", workspaces: listWorkspaces,
@@ -159,6 +167,7 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
   return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, listWorkspaces, jobs, subagents,
     atDeletion(callback: () => void) { deletionReached = callback },
+    onNextDepartmentRead(callback: () => void) { onDepartmentRead = callback },
     failNextBindingWrite() { failBindingWrite = true },
     failNextBindingDelete() { failBindingDelete = true },
     failNextRoomWrite() { failRoomWrite = true },
@@ -724,6 +733,116 @@ it.each(["detail", "list"] as const)("serves the owner room %s without reading d
   expect(f.readNative).not.toHaveBeenCalled()
   expect(f.jobs).not.toHaveBeenCalled()
   expect(f.subagents).not.toHaveBeenCalled()
+})
+
+it("marks live approvals in the owner list without resolving a claimed wake on an unloaded task", async () => {
+  const f = await fixture()
+  const cold = await f.rooms.create("owner", { title: "Cold", workspacePath: "/one", participantIds: [f.employeeId] })
+  await f.rooms.postUserMessage(cold.id, { content: "First wake", mentions: [f.employeeId] })
+  const coldId = f.create.mock.calls[0]![0].sessionId
+  const task = f.agents.get(coldId)!
+  vi.mocked(task.agent.followup).mockImplementationOnce(() => { throw new Error("No durable receipt") })
+  await f.rooms.postUserMessage(cold.id, { content: "Ambiguous wake", mentions: [f.employeeId] })
+  f.agents.delete(coldId)
+  await f.listeners["agent/disposed"]?.({ agent: task.agent })
+
+  await f.rooms.postUserMessage(f.room.id, { content: "Live wake", mentions: [f.employeeId] })
+  const liveId = f.create.mock.calls[1]![0].sessionId
+  const live = f.agents.get(liveId)!
+  live.agent.status = "running"
+  const commit = (type: string, time: number, data: object) => f.listeners["session/event"]?.(live.agent.session, live.append({ type, time, data }))
+  commit("turn/start", 1100, { turn: 1 })
+  commit("approval/asked", 1200, { id: "approval", toolName: "bash" })
+  await f.rooms.archive(f.room.id)
+  const directory = await f.bureau.directory()
+  await directory.setEmployees([{ id: f.employeeId, disabled: true }])
+
+  const handler = roomsHandler(f.bureau)
+  const server = createServer((req, res) => void handler(req, res, { principal: { kind: "owner" } }))
+  server.listen(0, "127.0.0.1")
+  cleanup.push(() => { server.closeAllConnections(); server.close() })
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  const url = `http://127.0.0.1:${address.port}/api/bureau/rooms`
+  async function read(query = "") {
+    const response = await fetch(`${url}${query}`, { signal: AbortSignal.timeout(2000) })
+    expect(response.status).toBe(200)
+    return (await response.json()).map(({ id, hasPendingApproval }: { id: string; hasPendingApproval: boolean }) => [id, hasPendingApproval])
+  }
+  expect(await read()).toEqual([[cold.id, false]])
+  expect(await read("?includeArchived=true")).toEqual(expect.arrayContaining([[cold.id, false], [f.room.id, true]]))
+  commit("approval/decided", 1300, { id: "approval", outcome: "allowed-once" })
+  expect(await read("?includeArchived=true")).toEqual(expect.arrayContaining([[cold.id, false], [f.room.id, false]]))
+  expect(f.readNative).not.toHaveBeenCalled()
+  expect(f.jobs).not.toHaveBeenCalled()
+  expect(f.subagents).not.toHaveBeenCalled()
+})
+
+it("notifies room subscribers when pre-dispatch recovery cancels a queued wake", async () => {
+  const events = createRoomEvents()
+  const f = await fixture(events)
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const task = f.agents.get(f.create.mock.calls[0]![0].sessionId)!
+  task.agent.status = "running"
+  await f.rooms.postUserMessage(f.room.id, { content: "Still pending", mentions: [f.employeeId] })
+  await f.rooms.archive(f.room.id)
+  task.agent.status = "idle"
+  const status = () => f.rooms.readMemberStatus(f.room.id, undefined, false)
+  expect((await status()).members[0]).toMatchObject({ state: "queued", queuedWakes: 1 })
+  const server = createServer((req, res) => void events.handler(req, res, { principal: { kind: "owner" } }))
+  server.listen(0, "127.0.0.1")
+  cleanup.push(() => { events.close(); server.closeAllConnections(); server.close() })
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/bureau/rooms/events`, { signal: AbortSignal.timeout(2000) })
+  expect(response.status).toBe(200)
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ""
+  async function receive(fragment: string) {
+    while (!buffer.includes(fragment)) {
+      const chunk = await reader.read()
+      if (chunk.done) throw new Error("SSE disconnected")
+      buffer += chunk.value
+    }
+  }
+  await receive("event: ready\n")
+  f.onChange.mockClear()
+  await f.rooms.recoverWake(f.room.id, f.employeeId)
+  await receive(`event: room\ndata: ${JSON.stringify(f.room.id)}\n\n`)
+  expect((await status()).members[0]).toMatchObject({ state: "idle", queuedWakes: 0 })
+  expect(f.onChange).toHaveBeenCalledExactlyOnceWith(f.room.id)
+  await f.rooms.recoverWake(f.room.id, f.employeeId)
+  expect(f.onChange).toHaveBeenCalledTimes(1)
+  await reader.cancel()
+})
+
+it("keeps participants and their labels together when a member is deleted during an owner detail read", async () => {
+  const f = await fixture()
+  const directory = await f.bureau.directory()
+  const handler = roomsHandler(f.bureau)
+  const server = createServer((req, res) => void handler(req, res, { principal: { kind: "owner" } }))
+  server.listen(0, "127.0.0.1")
+  cleanup.push(() => { server.closeAllConnections(); server.close() })
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  let deletion: Promise<unknown> | undefined
+  f.onNextDepartmentRead(() => { deletion = directory.execute({ action: "employee.delete", id: f.employeeId, confirmed: true }) })
+
+  const url = `http://127.0.0.1:${address.port}/api/bureau/rooms?id=${f.room.id}`
+  async function read() {
+    const response = await fetch(url, { signal: AbortSignal.timeout(2000) })
+    expect(response.status).toBe(200)
+    return response.json()
+  }
+  const duringDeletion = await read()
+  expect(deletion).toBeDefined()
+  await deletion
+  expect(duringDeletion.participants).toEqual([expect.objectContaining({ id: f.employeeId })])
+  expect(duringDeletion.memberStatus).toEqual([expect.objectContaining({ employeeId: f.employeeId, state: "not_started" })])
+  expect(await read()).toMatchObject({ participants: [], memberStatus: [] })
 })
 
 it("reports timestamped model output, active tool calls and their matching results", async () => {

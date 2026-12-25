@@ -4,7 +4,7 @@ import type { DirectorySnapshot, Language } from "../shared/directory.js"
 import type { Room, WebRoomDetails, WebRoomListItem } from "../shared/rooms.js"
 import { RoomMessages, type RoomDirectory, type RoomThreadMemory } from "./room-activity.js"
 import type { Translate } from "./coordinator.js"
-import { openRoomOwner, type RoomOwnerOpenError } from "./coordinator-request.js"
+import { openRoomOwner, openRoomTask, type RoomOwnerOpenError } from "./coordinator-request.js"
 import { directoryRequest } from "./directory-request.js"
 import { InlineStatus, PageLoadFailure, PageLoading } from "./page-status.js"
 import { approvalKey, MemberStatusIcon, RoomInspector, StepIcon } from "./room-inspector.js"
@@ -300,8 +300,7 @@ function RoomInfo({ id, snapshot, labels, t, open, updateRoom, activity, languag
     pending.current = approvalRequest.current = controller
     setApproval({ key, phase: "opening" })
     try {
-      await open(sessionId, signal)
-      signal.throwIfAborted()
+      await openRoomTask(sessionId, signal, open)
       if (!controller.signal.aborted) setApproval(undefined)
     } catch {
       if (!controller.signal.aborted) setApproval({ key, phase: "failed" })

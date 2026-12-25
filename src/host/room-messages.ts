@@ -168,7 +168,11 @@ export function openRoomMessages(path: string) {
         bind: (roomId: string, target: string, sessionId: string) => { bind.run(sessionId, roomId, target, sessionId) },
         claim: (id: string) => { claim.run(id) },
         acknowledge: (id: string) => { acknowledge.run(id) },
-        cancel: (roomId: string, target: string) => { cancel.run(roomId, target); clear.run(roomId, target) },
+        cancel: (roomId: string, target: string) => {
+          const removed = cancel.run(roomId, target).changes
+          const cleared = clear.run(roomId, target).changes
+          return !!(removed || cleared)
+        },
         cancelEmployee: (id: string) => { cancelEmployee.run(id); clearEmployee.run(id) },
         warn: (roomId: string, target: string, code: WakeWarning) => !!warn.run(roomId, target, code).changes,
         clearWarning: (roomId: string, target: string) => !!clear.run(roomId, target).changes,
