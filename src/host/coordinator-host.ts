@@ -149,6 +149,7 @@ export function installCoordinator(host: Pick<CoordinatorContext, "inject">, bur
             }
             if (action === "label.reset") return reply(200, { labels: await facade.resetLabel(body.key) })
             if (action === "persona.save") return reply(200, { persona: await facade.savePersona(body.text) })
+            if (action === "persona.reset") return reply(200, { persona: await facade.resetPersona() })
             return reply(400, { code: "invalid_request" })
           } catch (error) {
             if (error instanceof SyntaxError || error instanceof BodyTooLarge) return reply(400, { code: "invalid_request" })

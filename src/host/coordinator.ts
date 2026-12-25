@@ -87,6 +87,10 @@ export function createCoordinator(caps: Capabilities) {
     return (await caps.bindings.read()).find(item => item.sessionId === sessionId)
   }
   async function labels() { return await caps.labels?.read() ?? {} }
+  async function resetPersona() {
+    await caps.personaSettings.clear()
+    return personaSettings(null)
+  }
   return {
     workspaces: caps.workspaces, binding, labels,
     async setLabels(value: unknown) {
@@ -105,12 +109,10 @@ export function createCoordinator(caps: Capabilities) {
       })
     },
     async readPersona() { return personaSettings(await caps.personaSettings.read()) },
+    resetPersona,
     async savePersona(value: unknown) {
       const text = decodePersona(value)
-      if (text === null) {
-        await caps.personaSettings.clear()
-        return personaSettings(null)
-      }
+      if (text === null) return resetPersona()
       return personaSettings(await caps.personaSettings.update(() => text))
     },
     async persona() {

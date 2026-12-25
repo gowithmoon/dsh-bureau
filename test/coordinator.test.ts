@@ -108,3 +108,18 @@ test("invalid persona saves leave the previous setting intact, while whitespace 
   await expect(facade.savePersona(" \n\t　")).resolves.toEqual(initial)
   await expect(connect().readPersona()).resolves.toEqual(initial)
 })
+
+test("restoring the coordinator persona brings back the default prompt and survives reopening storage", async () => {
+  const { facade, connect } = fixture()
+  await facade.create("/repo")
+  await facade.setLabels({ employee: "伙伴" })
+  const initial = await facade.readPersona()
+  const defaultPrompt = await facade.persona()
+  expect(defaultPrompt).toContain('Delegate work that a "伙伴" can do')
+  await facade.savePersona("Lead with an action plan.")
+  await expect(facade.persona()).resolves.toContain("Lead with an action plan.")
+
+  await expect(facade.resetPersona()).resolves.toEqual(initial)
+  await expect(facade.persona()).resolves.toBe(defaultPrompt)
+  await expect(connect().readPersona()).resolves.toEqual(initial)
+})

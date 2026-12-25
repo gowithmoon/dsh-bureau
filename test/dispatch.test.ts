@@ -431,6 +431,23 @@ it("saves one raw persona through the owner route and refreshes already open coo
     expect(cleared.status).toBe(200)
     expect(await cleared.json()).toEqual({ persona: initial.persona })
     expect(await owner.prompt()).toContain("Work serially by default")
+
+    expect((await post(saveBody(text))).status).toBe(200)
+    const resetBody = JSON.stringify({ action: "persona.reset" })
+    for (const headers of deniedHeaders) {
+      const denied = await post(resetBody, headers)
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toEqual({ code: "forbidden" })
+    }
+    expect(await (await read()).json()).toMatchObject({ persona })
+    const reset = await post(resetBody)
+    expect(reset.status).toBe(200)
+    expect(await reset.json()).toEqual({ persona: initial.persona })
+    expect(await (await read()).json()).toMatchObject({ persona: initial.persona })
+    for (const prompt of await Promise.all([owner.prompt(), other.prompt()])) {
+      expect(prompt).toContain('Delegate work that a "同事" can do')
+      expect(prompt).not.toContain("Begin with a brief")
+    }
   } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
 })
 

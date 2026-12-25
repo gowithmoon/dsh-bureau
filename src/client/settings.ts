@@ -1,9 +1,10 @@
 import * as React from "react"
-import { labelKeys, labelLimit, type CoordinatorPersona, type Labels } from "../shared/coordinator.js"
+import { coordinatorPersonaLimit, labelKeys, labelLimit, type CoordinatorPersona, type Labels } from "../shared/coordinator.js"
 import { bureauSections, sectionLabel } from "./bureau-header.js"
 import { type Translate, useRequest } from "./coordinator.js"
 import { coordinatorRequest } from "./coordinator-request.js"
 import { InlineStatus } from "./page-status.js"
+import { personaField } from "./persona-view.js"
 import { button } from "./workbench-controls.js"
 
 const h = React.createElement
@@ -109,32 +110,54 @@ function DisplayLabels({ current, defaults, edits, setEdits, setLabels, t }: Pic
 function PersonaEditor({ persona, setPersona, personaDraft, setPersonaDraft, coordinator, t }:
   Pick<Parameters<typeof SettingsPanel>[0], "persona" | "setPersona" | "personaDraft" | "setPersonaDraft" | "t"> & { coordinator: string }) {
   const id = React.useId()
+  const textarea = React.useRef<HTMLTextAreaElement>(null)
+  const [feedback, setFeedback] = React.useState<"personaSaved" | "personaRestored">()
   const request = useRequest(t)
   const text = personaDraft ?? persona.text
-  return h("form", { className: "bureau-settings-persona", "aria-labelledby": `${id}-title`,
+  const changed = text !== persona.text
+  const { count, overLimit, error } = personaField(text, request.errorCode)
+  const canReset = changed || !persona.isDefault
+
+  function update(action: { action: "persona.save"; text: string } | { action: "persona.reset" }) {
+    setFeedback(undefined)
+    void request.run(async signal => {
+      const result = await coordinatorRequest<{ persona: CoordinatorPersona }>(signal, action)
+      if (signal.aborted) return
+      setPersona(result.persona)
+      setPersonaDraft(undefined)
+      setFeedback(action.action === "persona.reset" ? "personaRestored" : "personaSaved")
+    })
+  }
+
+  return h("form", { className: "bureau-settings-persona", noValidate: true, "aria-labelledby": `${id}-title`,
     onSubmit: (event: React.FormEvent) => {
       event.preventDefault()
-      if (request.busy || text === persona.text) return
-      void request.run(async signal => {
-        const result = await coordinatorRequest<{ persona: CoordinatorPersona }>(signal, { action: "persona.save", text })
-        if (signal.aborted) return
-        setPersona(result.persona)
-        setPersonaDraft(undefined)
-      })
+      if (request.busy || !changed) return
+      if (overLimit) { textarea.current?.focus(); return }
+      update({ action: "persona.save", text })
     },
   },
   h("h2", { id: `${id}-title`, className: "bureau-settings-title" },
     h("label", { htmlFor: id }, t("personaTitle", { coordinator }))),
   h("p", { id: `${id}-help`, className: "bureau-settings-help" },
     t("personaHelp", { placeholders: labelKeys.map(key => `{${key}}`).join(", ") })),
-  h("textarea", { id, className: "bureau-input", rows: 6, value: text, readOnly: request.busy,
-    "aria-describedby": `${id}-help${request.error ? ` ${id}-error` : ""}`,
-    "aria-invalid": request.errorCode === "invalid_persona" || undefined,
+  h("textarea", { ref: textarea, id, className: "bureau-input", rows: 6, value: text, readOnly: request.busy,
+    "aria-describedby": `${id}-help ${id}-count${error ? ` ${id}-error` : ""}`,
+    "aria-invalid": !!error || undefined,
     onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+      setFeedback(undefined)
       request.clearError()
       setPersonaDraft(event.target.value)
     } }),
+  h("div", { className: "bureau-settings-persona-details" },
+    h("span", { id: `${id}-count`, className: "bureau-settings-persona-count" },
+      t("personaCount", { count, limit: coordinatorPersonaLimit })),
+    h("p", { id: `${id}-error`, className: "bureau-settings-field-error", role: "status" },
+      error ? t(error, { limit: coordinatorPersonaLimit }) : undefined)),
   h("div", { className: "bureau-settings-actions" },
-    button(t("personaSave"), { type: "submit", variant: "primary", disabled: request.busy || text === persona.text })),
-  request.error && h("p", { id: `${id}-error`, className: "bureau-settings-error", role: "alert" }, request.error))
+    button(t("personaReset"), { "aria-disabled": request.busy || !canReset || undefined,
+      onClick: () => { if (!request.busy && canReset) update({ action: "persona.reset" }) } }),
+    button(t("personaSave"), { type: "submit", variant: "primary", "aria-disabled": request.busy || !changed || overLimit || undefined })),
+  request.error && request.errorCode !== "invalid_persona" && h("p", { className: "bureau-settings-error", role: "alert" }, request.error),
+  h(InlineStatus, { message: feedback ? t(feedback) : undefined }))
 }
