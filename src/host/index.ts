@@ -94,7 +94,7 @@ export function apply(ctx: HostContext): void {
       isCoordinator: async id => (await bindings.read()).some(item => item.sessionId === id),
       isDirect: async id => (await directs.read()).some(item => item.sessionId === id),
       wake: request => task?.wake(request) ?? Promise.resolve("session_unavailable"),
-      taskStatus: id => task?.status(id),
+      taskStatus: (id, diagnostics) => task?.status(id, diagnostics),
       wasWakeHandedOff: (id, sessionId) => task?.wasWakeHandedOff(id, sessionId) ?? false,
       onTaskRemoved: id => task?.release(id),
       onSessionRolesChange: events.sessionRolesChanged,

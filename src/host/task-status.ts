@@ -1,4 +1,5 @@
-/** Only the live session's current turn is needed to project member status. */
+import type { MemberBackground, MemberDiagnostics } from "../shared/member-status.js"
+
 export interface NativeEvent { type: string; data: unknown; time?: number; seq?: number }
 interface StatusSession {
   header: { id: string }
@@ -7,37 +8,119 @@ interface StatusSession {
 }
 interface StatusAgent { readonly status: "idle" | "running"; session: StatusSession }
 interface PendingApproval { toolName: string; askedAt: number }
-export interface TaskStatus { running: boolean; startedAt?: number; pendingApproval?: PendingApproval }
+export interface TaskStatus extends MemberDiagnostics {
+  running: boolean
+  startedAt?: number
+  pendingApproval?: PendingApproval
+  background?: MemberBackground
+}
+type ActiveCall = Omit<NonNullable<MemberDiagnostics["activeTool"]>, "runningMs"> & { at: number }
+
+function prefix(text: string, limit: number) {
+  if (text.length <= limit) return { text, truncated: false }
+  return { text: text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, ""), truncated: true }
+}
+
+function output(content: unknown, at: number): MemberDiagnostics["lastOutput"] {
+  if (!Array.isArray(content)) return
+  const limit = 2000
+  let text = ""
+  for (const block of content) {
+    if (block?.type !== "text" || typeof block.text !== "string" || !block.text) continue
+    if (text) text += "\n"
+    text += block.text.slice(0, limit + 1 - text.length)
+    if (text.length > limit) break
+  }
+  if (text) return { ...prefix(text, limit), at }
+}
+
+function outcome(kind: unknown): NonNullable<MemberDiagnostics["lastTurn"]>["outcome"] {
+  if (kind === "completed" || kind === "error") return kind
+  return kind === "aborted" ? "stopped" : "other"
+}
 
 function projection() {
   let startedAt: number | undefined
+  let turnOpen = false
+  let lastActivity: MemberDiagnostics["lastActivity"]
+  let lastOutput: MemberDiagnostics["lastOutput"]
+  let lastTurn: MemberDiagnostics["lastTurn"]
   const approvals = new Map<string, PendingApproval>()
+  const calls = new Map<string, ActiveCall>()
   return {
     apply(event: NativeEvent) {
       if (event.type === "turn/start" || event.type === "turn/end") {
-        startedAt = event.type === "turn/start" ? event.time : undefined
+        turnOpen = event.type === "turn/start"
+        startedAt = turnOpen ? event.time : undefined
+        if (event.type === "turn/end" && typeof event.time === "number") {
+          const data = event.data as { reason?: { kind?: unknown } } | null
+          lastTurn = { endedAt: event.time, outcome: outcome(data?.reason?.kind) }
+        }
         approvals.clear()
+        calls.clear()
         return
       }
-      if (event.type !== "approval/asked" && event.type !== "approval/decided") return
-      const data = event.data as { id?: unknown; toolName?: unknown } | null
-      if (typeof data?.id !== "string") return
-      if (event.type === "approval/decided") approvals.delete(data.id)
-      else if (typeof data.toolName === "string" && typeof event.time === "number")
-        approvals.set(data.id, { toolName: data.toolName, askedAt: event.time })
+      const { type, time: at } = event
+      const data = event.data as { id?: unknown; toolName?: unknown; callId?: unknown; name?: unknown;
+        arguments?: unknown; message?: { toolCallId?: unknown; content?: unknown } } | null
+      if (type === "tool/result" && typeof data?.message?.toolCallId === "string") calls.delete(data.message.toolCallId)
+      if (type === "approval/decided" && typeof data?.id === "string") approvals.delete(data.id)
+      if (typeof at !== "number") return
+      switch (type) {
+        case "step/start":
+        case "assistant/attempt":
+        case "assistant/message":
+          lastActivity = { at, kind: "model" }
+          if (type === "assistant/message") lastOutput = output(data?.message?.content, at) ?? lastOutput
+          break
+        case "tool/call": {
+          lastActivity = { at, kind: "tool_call" }
+          if (!turnOpen || typeof data?.callId !== "string" || typeof data.name !== "string" || typeof data.arguments !== "string") break
+          const { text, truncated } = prefix(data.arguments, 500)
+          calls.set(data.callId, { name: data.name, arguments: text, argumentsTruncated: truncated, at })
+          break
+        }
+        case "tool/result":
+          lastActivity = { at, kind: "tool_result" }
+          lastOutput = output(data?.message?.content, at) ?? lastOutput
+          break
+        case "approval/asked":
+        case "approval/decided":
+          lastActivity = { at, kind: "approval" }
+          if (type === "approval/asked" && typeof data?.id === "string" && typeof data.toolName === "string")
+            approvals.set(data.id, { toolName: data.toolName, askedAt: at })
+          break
+      }
     },
-    read: (): Omit<TaskStatus, "running"> => ({ startedAt, pendingApproval: approvals.values().next().value }),
+    read(running: boolean, diagnostics: boolean): TaskStatus {
+      const base = { running, ...(running && { startedAt, pendingApproval: approvals.values().next().value }) }
+      if (!diagnostics) return base
+      const active = running ? Array.from(calls.values()).at(-1) : undefined
+      if (!active) return { ...base, lastActivity, lastOutput, lastTurn }
+      const { at, ...tool } = active
+      return { ...base, lastActivity, lastOutput, lastTurn, activeTool: { ...tool, runningMs: Math.max(0, Date.now() - at) } }
+    },
   }
 }
 
-// DSH may already be running when Bureau is enabled. Read the existing turn
-// backwards in pages, then fold in the committed events received during seeding.
+// Find the last ended turn and any turn after it, without loading older
+// history for live sessions. Fold new live events separately during this read.
+function recentBoundary(events: readonly NativeEvent[], cursor: { ended: boolean }) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { type } = events[i]!
+    if (type === "turn/end") cursor.ended = true
+    if (type === "turn/start" && cursor.ended) return i
+  }
+  return -1
+}
+
 async function liveTail(session: StatusSession, cutoff: number, emit: (event: NativeEvent) => void) {
   const pages: (readonly NativeEvent[])[] = []
+  const cursor = { ended: false }
   for (let to = cutoff; to > 0;) {
     const from = Math.max(0, to - 128)
     const page = await session.readEvents(from, to)
-    const boundary = page.findLastIndex(event => event.type === "turn/start" || event.type === "turn/end")
+    const boundary = recentBoundary(page, cursor)
     if (boundary >= 0) { pages.push(page.slice(boundary)); break }
     pages.push(page)
     to = from
@@ -45,18 +128,38 @@ async function liveTail(session: StatusSession, cutoff: number, emit: (event: Na
   for (const page of pages.reverse()) for (const event of page) emit(event)
 }
 
-export function createTaskStatus() {
-  type Entry = { agent: StatusAgent; state: ReturnType<typeof projection>; seed?: Promise<void>; buffered: NativeEvent[] }
+export function createTaskStatus(readCold: (id: string) => Promise<readonly NativeEvent[]>) {
+  type Snapshot = ReturnType<typeof projection>
+  type Entry = { agent: StatusAgent; state: Snapshot; seed?: Promise<void>; buffered: NativeEvent[] }
+  type Cold = { retryAt: number; state: Promise<Snapshot | undefined> }
   const sessions = new Map<string, Entry>()
+  const cold = new Map<string, Cold>()
+  function readUnloaded(id: string) {
+    const cached = cold.get(id)
+    if (cached && Date.now() < cached.retryAt) return cached.state
+    const entry: Cold = { retryAt: Infinity, state: Promise.resolve().then(() => readCold(id)).then(events => {
+      const state = projection()
+      const boundary = recentBoundary(events, { ended: false })
+      for (let i = Math.max(0, boundary); i < events.length; i++) state.apply(events[i]!)
+      return state
+    }).catch(() => {
+      entry.retryAt = Date.now() + 15_000
+      return undefined
+    }) }
+    cold.set(id, entry)
+    return entry.state
+  }
   return {
+    isLoaded: (id: string) => sessions.has(id),
     add(agent: StatusAgent) {
       const { session } = agent
       const id = session.header.id
       if (sessions.get(id)?.agent === agent) return
+      cold.delete(id)
       const entry: Entry = { agent, state: projection(), buffered: [] }
       sessions.set(id, entry)
-      if (agent.status !== "running") return
       const cutoff = session.seq
+      if (!cutoff) return
       entry.seed = liveTail(session, cutoff, entry.state.apply).catch(() => {
         console.warn("Bureau could not read current task turn", { sessionId: id })
       }).finally(() => {
@@ -72,14 +175,28 @@ export function createTaskStatus() {
       else entry.state.apply(event)
     },
     remove(id: string, agent?: StatusAgent) {
-      if (!agent || sessions.get(id)?.agent === agent) sessions.delete(id)
-    },
-    async read(id: string): Promise<TaskStatus> {
       const entry = sessions.get(id)
-      if (entry?.agent.status !== "running") return { running: false }
-      await entry.seed
-      if (sessions.get(id) !== entry || entry.agent.status !== "running") return { running: false }
-      return { running: true, ...entry.state.read() }
+      if (!agent) { sessions.delete(id); cold.delete(id) }
+      else if (entry?.agent === agent) {
+        sessions.delete(id)
+        cold.set(id, { retryAt: Infinity, state: Promise.resolve(entry.seed).then(() => entry.state) })
+      }
+    },
+    async read(id: string, diagnostics = true): Promise<TaskStatus> {
+      for (;;) {
+        const entry = sessions.get(id)
+        if (entry) {
+          if (!diagnostics && entry.agent.status !== "running") return { running: false }
+          await entry.seed
+          if (sessions.get(id) !== entry) continue
+          return entry.state.read(entry.agent.status === "running", diagnostics)
+        }
+        if (!diagnostics) return { running: false }
+        const pending = readUnloaded(id)
+        const state = await pending
+        if (sessions.has(id) || (cold.has(id) && cold.get(id)?.state !== pending)) continue
+        return state?.read(false, diagnostics) ?? { running: false }
+      }
     },
   }
 }
