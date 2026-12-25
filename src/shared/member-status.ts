@@ -1,4 +1,5 @@
-export type MemberState = "not_started" | "idle" | "queued" | "working" | "awaiting_approval"
+export const memberStates = ["not_started", "idle", "queued", "working", "awaiting_approval"] as const
+export type MemberState = typeof memberStates[number]
 
 export interface MemberDiagnostics {
   lastActivity?: { at: number; kind: "model" | "tool_call" | "tool_result" | "approval" }

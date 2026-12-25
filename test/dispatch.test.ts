@@ -11,8 +11,10 @@ import { installCoordinator } from "../src/host/coordinator-host.js"
 import { createDirectory } from "../src/host/directory.js"
 import { createMemberAttachment, installDirect } from "../src/host/direct-host.js"
 import { createDirect } from "../src/host/direct.js"
+import { createRoomEvents } from "../src/host/room-events.js"
 import { openRoomMessages } from "../src/host/room-messages.js"
 import { createRooms } from "../src/host/rooms.js"
+import { roomsHandler } from "../src/host/rooms-http.js"
 import { installRoomTools } from "../src/host/room-tools.js"
 import { installTaskHost } from "../src/host/task-host.js"
 import { coordinatorPath } from "../src/shared/coordinator.js"
@@ -53,7 +55,7 @@ function nativeAgent(id: string, cwd: string) {
   } }
 }
 
-async function fixture(language: () => "zh" | "en" = () => "zh") {
+async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: () => "zh" | "en") {
   const temp = mkdtempSync(join(tmpdir(), "bureau-dispatch-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages = openRoomMessages(join(temp, "messages.db"))
@@ -149,7 +151,8 @@ async function fixture(language: () => "zh" | "en" = () => "zh") {
     },
     coordinatorPersona: async () => persona,
   })
-  let task = installTaskHost(host, bureau, language)
+  const taskOptions = { language, memberStatusChanged: events?.publish }
+  let task = installTaskHost(host, bureau, taskOptions)
   const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
   const employeeId = lin!.id
   const facade = await bureau.rooms()
@@ -165,7 +168,7 @@ async function fixture(language: () => "zh" | "en" = () => "zh") {
       messages = openRoomMessages(join(temp, "messages.db"))
       rooms = makeRooms()
       startupGate = gate
-      task = installTaskHost(host, bureau, language)
+      task = installTaskHost(host, bureau, taskOptions)
       return rooms
     },
     idle(agent: ReturnType<typeof nativeAgent>["agent"]) {
@@ -249,7 +252,7 @@ it("writes a system message and wakes only the owning coordinator after an exact
 })
 
 it("localizes a silent notification and snapshots the member name and custom room and report labels", async () => {
-  const { bureau, rooms, room, employeeId, owner, agents, create, labels, startTurn, turnEnd } = await fixture(() => "en")
+  const { bureau, rooms, room, employeeId, owner, agents, create, labels, startTurn, turnEnd } = await fixture(undefined, () => "en")
   await labels.update(() => ({ room: "Workgroup", report: "Check-in" }))
   await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
   const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
@@ -618,6 +621,109 @@ it("reports a running turn and matches concurrent approval decisions by request 
   await expect(f.rooms.readRoom("owner", f.room.id, {})).resolves.toMatchObject({ messages: [
     { content: "Begin" }, { content: "Keep this queued" },
   ] })
+})
+
+it("sends room SSE invalidations when a live task asks for approval and receives the decision", async () => {
+  const events = createRoomEvents()
+  const f = await fixture(events)
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const task = f.agents.get(f.create.mock.calls[0]![0].sessionId)!
+  task.agent.status = "running"
+  f.listeners["session/event"]?.(task.agent.session, task.append({ type: "turn/start", time: 1000, data: { turn: 1 } }))
+
+  const detailHandler = roomsHandler(f.bureau)
+  const server = createServer((req, res) => {
+    const handler = req.url === "/api/bureau/rooms/events" ? events.handler : detailHandler
+    void handler(req, res, { principal: { kind: "owner" } })
+  })
+  server.listen(0, "127.0.0.1")
+  cleanup.push(() => { events.close(); server.closeAllConnections(); server.close() })
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  const url = `http://127.0.0.1:${address.port}/api/bureau/rooms`
+  const signal = AbortSignal.timeout(2000)
+  const response = await fetch(`${url}/events`, { signal })
+  expect(response.status).toBe(200)
+  const frames = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ""
+  async function nextEvent() {
+    while (!buffer.includes("\n\n")) {
+      const { value, done } = await frames.read()
+      if (done) throw new Error("SSE disconnected")
+      buffer += value
+    }
+    const end = buffer.indexOf("\n\n")
+    const frame = buffer.slice(0, end)
+    buffer = buffer.slice(end + 2)
+    return frame
+  }
+  expect(await nextEvent()).toBe("event: ready\ndata: {}")
+  const commit = (type: string, data: unknown) => f.listeners["session/event"]?.(task.agent.session, task.append({ type, time: 1200, data }))
+  const read = async (query = "") => {
+    const result = await fetch(`${url}${query}`, { signal })
+    expect(result.status).toBe(200)
+    return result.json()
+  }
+  commit("approval/asked", { id: "a", toolName: "bash", arguments: "private" })
+  const invalidation = `event: room\ndata: ${JSON.stringify(f.room.id)}`
+  expect(await nextEvent()).toBe(invalidation)
+  expect((await read(`?id=${f.room.id}`)).memberStatus[0]).toMatchObject({ state: "awaiting_approval", pendingApprovalToolName: "bash" })
+  expect((await read())[0]).toMatchObject({ id: f.room.id, hasPendingApproval: true })
+  commit("approval/decided", { id: "a", outcome: "allowed-once" })
+  expect(await nextEvent()).toBe(invalidation)
+  expect((await read(`?id=${f.room.id}`)).memberStatus[0]).toMatchObject({ state: "working", startedAt: 1000 })
+  expect((await read())[0]).toMatchObject({ id: f.room.id, hasPendingApproval: false })
+  await frames.cancel()
+})
+
+it.each(["detail", "list"] as const)("serves the owner room %s without reading diagnostic history or background activity", async view => {
+  const f = await fixture()
+  const { changedEmployees: [other] } = await (await f.bureau.directory()).setEmployees([{ name: "Sam" }])
+  const room = await f.rooms.create("owner", { title: "Checks", workspacePath: "/one", participantIds: [f.employeeId, other!.id] })
+  await f.rooms.postUserMessage(room.id, { content: "Begin", mentions: [f.employeeId] })
+  const sessionId = f.create.mock.calls[0]![0].sessionId
+  const task = f.agents.get(sessionId)!
+  const unloaded = "unloaded-sam"
+  await f.rooms.bindRoomSession(room.id, other!.id, unloaded)
+  f.readNative.mockResolvedValue({ events: [
+    { type: "turn/start", time: 1100, data: { turn: 1 } },
+    { type: "assistant/message", time: 1200, data: { turn: 1, message: { content: [{ type: "text", text: "Private historical output" }] } } },
+    { type: "turn/end", time: 1300, data: { turn: 1, reason: { kind: "completed" } } },
+  ] })
+  f.jobs.mockReturnValue([{ owner: sessionId, id: "job", status: "running", label: "Private job" }])
+  f.subagents.mockResolvedValue([{ id: "child", kind: "child", activity: "running", label: "Private subagent" }])
+  task.agent.status = "running"
+  const commit = (type: string, time: number, data: object) => f.listeners["session/event"]?.(task.agent.session, task.append({ type, time, data }))
+  commit("turn/start", 1500, { turn: 1 })
+  commit("assistant/message", 1550, { turn: 1, message: { content: [{ type: "text", text: "Private live output" }] } })
+  commit("tool/call", 1600, { turn: 1, name: "bash", callId: "tool", arguments: "Private tool argument" })
+  commit("approval/asked", 1700, { id: "approval", toolName: "bash" })
+
+  const handler = roomsHandler(f.bureau)
+  const server = createServer((req, res) => void handler(req, res, { principal: { kind: "owner" } }))
+  server.listen(0, "127.0.0.1")
+  cleanup.push(() => { server.closeAllConnections(); server.close() })
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  const query = view === "detail" ? `?id=${room.id}` : ""
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/bureau/rooms${query}`, { signal: AbortSignal.timeout(2000) })
+  expect(response.status).toBe(200)
+  const body = await response.json()
+  if (view === "detail") expect(body.memberStatus).toEqual([
+    { employeeId: f.employeeId, sessionId, disabled: false, state: "awaiting_approval", queuedWakes: 0, startedAt: 1500, pendingApprovalToolName: "bash", pendingApprovalAskedAt: 1700 },
+    { employeeId: other!.id, sessionId: unloaded, disabled: false, state: "idle", queuedWakes: 0 },
+  ])
+  else {
+    const row = body.find((row: { id: string }) => row.id === room.id)
+    expect(row.hasPendingApproval).toBe(true)
+    expect(row).not.toHaveProperty("memberStatus")
+  }
+  expect(JSON.stringify(body)).not.toContain("Private")
+  expect(f.readNative).not.toHaveBeenCalled()
+  expect(f.jobs).not.toHaveBeenCalled()
+  expect(f.subagents).not.toHaveBeenCalled()
 })
 
 it("reports timestamped model output, active tool calls and their matching results", async () => {

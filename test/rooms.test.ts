@@ -15,7 +15,8 @@ import { roomsHandler } from "../src/host/rooms-http.js"
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose() })
 
-function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<typeof createRooms>[0]["wake"], onChange?: (id: string) => void) {
+function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<typeof createRooms>[0]["wake"], onChange?: (id: string) => void,
+  taskStatus?: Parameters<typeof createRooms>[0]["taskStatus"]) {
   const temp = mkdtempSync(join(tmpdir(), "bureau-rooms-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages: ReturnType<typeof openRoomMessages> | undefined
@@ -26,7 +27,7 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
     const directory = createDirectory({ storage, skills: { list: async () => [] }, mcp: { list: async () => [] },
       async onEmployeeDelete(id) { await rooms.removeEmployee(id); await beforeEmployeeDelete?.() } })
     const rooms = createRooms({ storage, directory, messages: messages ??= openRoomMessages(join(temp, "messages.db")),
-      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake, onChange,
+      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake, onChange, taskStatus,
       isDirect: async id => id === "direct-a",
       workspaces: async () => [{ path: "/registered", name: "Registered" }],
     })
@@ -440,15 +441,49 @@ it("returns a successful HTTP send before delivery finishes and exposes a later 
   } finally { finish("session_unavailable") }
 })
 
-async function webMessagePages(bureau: ReturnType<typeof createBureau>, roomId: string) {
+it("shows only the participant summary on the owner Web API and marks rooms waiting for approval", async () => {
+  let waiting = true
+  const status = { running: true, startedAt: 1000, activeTool: { name: "bash", arguments: "secret argument", argumentsTruncated: false, runningMs: 500 },
+    lastOutput: { text: "secret output", truncated: false, at: 1400 }, pendingApproval: { toolName: "bash", askedAt: 1500, arguments: "secret approval" } }
+  const bureau = fixture(undefined, undefined, undefined, async id => id === "task-a"
+    ? { ...status, pendingApproval: waiting ? status.pendingApproval : undefined } : { running: false }).open()
+  const rooms = await bureau.rooms()
+  const { changedEmployees: [lin, sam] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }, { name: "Sam" }])
+  const room = await rooms.create("coordinator-a", { title: "Launch", workspacePath: "/registered", participantIds: [lin!.id, sam!.id] })
+  const other = await rooms.create("coordinator-b", { title: "Other", workspacePath: "/registered" })
+  await rooms.bindRoomSession(room.id, lin!.id, "task-a")
+
+  const url = await webRooms(bureau)
+  const read = async (query = "") => {
+    const response = await fetch(`${url}${query}`, { signal: AbortSignal.timeout(1000) })
+    expect(response.status).toBe(200)
+    return response.json()
+  }
+  expect((await read(`?id=${room.id}`)).memberStatus).toEqual([
+    { employeeId: lin!.id, state: "awaiting_approval", sessionId: "task-a", queuedWakes: 0, startedAt: 1000, pendingApprovalToolName: "bash", pendingApprovalAskedAt: 1500, disabled: false },
+    { employeeId: sam!.id, state: "not_started", queuedWakes: 0, disabled: false },
+  ])
+  expect((await read()).map(({ id, hasPendingApproval, memberStatus }: Record<string, unknown>) => [id, hasPendingApproval, memberStatus]))
+    .toEqual(expect.arrayContaining([[room.id, true, undefined], [other.id, false, undefined]]))
+  waiting = false
+  expect((await read(`?id=${room.id}`)).memberStatus[0]).toEqual({ employeeId: lin!.id, state: "working", sessionId: "task-a", queuedWakes: 0, startedAt: 1000, disabled: false })
+  expect((await read()).find(({ id }: { id: string }) => id === room.id).hasPendingApproval).toBe(false)
+})
+
+async function webRooms(bureau: ReturnType<typeof createBureau>) {
   const server = createServer((req, res) => void roomsHandler(bureau)(req, res, { principal: { kind: "owner" } }))
   server.listen(0, "127.0.0.1")
   cleanup.push(() => { server.closeAllConnections(); server.close() })
   await once(server, "listening")
   const address = server.address()
   if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  return `http://127.0.0.1:${address.port}/api/bureau/rooms`
+}
+
+async function webMessagePages(bureau: ReturnType<typeof createBureau>, roomId: string) {
+  const url = await webRooms(bureau)
   return async (query: string) => {
-    const response = await fetch(`http://127.0.0.1:${address.port}/api/bureau/rooms?id=${roomId}&view=messages${query}`)
+    const response = await fetch(`${url}?id=${roomId}&view=messages${query}`)
     expect(response.status).toBe(200)
     return response.json()
   }

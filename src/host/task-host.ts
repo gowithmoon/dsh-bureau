@@ -59,7 +59,11 @@ interface TaskContext {
   workspaceRegistry: { list(): readonly { id: string; path: string }[] }
 }
 
-export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau, language: () => BureauLanguage = () => "zh") {
+export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau, options: {
+  language?: () => BureauLanguage
+  memberStatusChanged?: (roomId: string) => void
+} = {}) {
+  const { language = () => "zh", memberStatusChanged } = options
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
@@ -125,9 +129,11 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     }
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
+      const roomId = tasks.get(agent.session)?.roomId
       tasks.delete(agent.session)
       rounds.delete(agent.session)
       status.remove(agent.id, agent)
+      if (live && roomId) memberStatusChanged?.(roomId)
       const dispose = attached.get(agent)
       attached.delete(agent)
       dispose?.room(); dispose?.member()
@@ -167,6 +173,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
         tasks.set(agent.session, { rooms, roomId: binding.roomId, employeeId: binding.employeeId })
         status.add(agent)
+        if (agent.status === "running") memberStatusChanged?.(binding.roomId)
         return true
       })().finally(() => { attaching.delete(agent) })
       attaching.set(agent, task)
@@ -223,9 +230,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
       const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
+      const cancel = () => {
+        wakes.cancel(roomId, target)
+        if (employeeId !== undefined) memberStatusChanged?.(roomId)
+      }
       if (!live) return "session_unavailable"
       if (!wakes.next(roomId, target)) return
-      if (!await rooms.canDispatch(roomId, employeeId)) { wakes.cancel(roomId, target); return "skipped" }
+      if (!await rooms.canDispatch(roomId, employeeId)) { cancel(); return "skipped" }
       const { room } = await rooms.details(roomId)
       let agent: SessionAgent
       let sessionId = room.ownerSessionId
@@ -246,7 +257,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       } catch {
         if (!live) return restoreFailure
         if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
+          if (live) cancel()
           return "skipped"
         }
         if (employeeId !== undefined && live) await rooms.notifyTaskError(roomId, employeeId, "session_unavailable")
@@ -255,7 +266,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       while (live) {
         const overrides = await labels.read()
         if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
+          if (live) cancel()
           return "skipped"
         }
         if (!live) return "session_unavailable"
@@ -288,10 +299,15 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             handedOff.set(batch.id, sessionId)
             return "sent"
           })
-          if (handoff === undefined) return "skipped"
+          if (handoff === undefined) {
+            if (live && employeeId !== undefined) memberStatusChanged?.(roomId)
+            return "skipped"
+          }
           if (handoff === "deferred") return
           if (handoff !== "sent") return handoff
         }
+        // A handed-off batch is no longer pending, even before the flush completes.
+        if (live && employeeId !== undefined) memberStatusChanged?.(roomId)
         if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
         if (live) { wakes.acknowledge(batch.id); handedOff.delete(batch.id); rooms.clearWakeWarning(roomId, target) }
       }
@@ -341,6 +357,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (!live) return
       status.update(session, event)
       const task = tasks.get(session)
+      if (task && (event.type === "turn/start" || event.type === "turn/end" || event.type === "approval/asked" || event.type === "approval/decided"))
+        memberStatusChanged?.(task.roomId)
       const data = event.data as { turn?: number; reason?: { kind?: string } } | null
       const turn = data?.turn
       if (event.type === "turn/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
@@ -374,7 +392,12 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         .catch(() => { if (live) console.error("Bureau could not record task turn failure", { sessionId }) })
         .finally(() => recoverSoon(sessionId))
     })
-    ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") recoverSoon(agent.id) })
+    ctx.on("agent/status", ({ agent, status }) => {
+      if (!live) return
+      const roomId = tasks.get(agent.session)?.roomId
+      if (roomId) memberStatusChanged?.(roomId)
+      if (status === "idle") recoverSoon(agent.id)
+    })
     ctx.effect(() => {
       void bureau.rooms().then(async () => {
         if (!live) return

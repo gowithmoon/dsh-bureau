@@ -136,11 +136,14 @@ export function apply(ctx: HostContext): void {
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau, events.sessionRolesChanged, labels)
   direct = installDirect(ctx, bureau.storage, member, events.sessionRolesChanged)
-  task = installTaskHost(ctx, bureau, () => {
-    const config = ctx.get("config") as { resolveConfigByPackage(name: string): { preference?: { get(): string | undefined } } | undefined } | undefined
-    const preference = config?.resolveConfigByPackage("@deepseek-ai/dsh-client-locale")?.preference?.get()
-    // A browser-derived locale is not available to a background Host operation.
-    return !preference || /^zh(?:-|$)/i.test(preference) ? "zh" : "en"
+  task = installTaskHost(ctx, bureau, {
+    memberStatusChanged: events.publish,
+    language() {
+      const config = ctx.get("config") as { resolveConfigByPackage(name: string): { preference?: { get(): string | undefined } } | undefined } | undefined
+      const preference = config?.resolveConfigByPackage("@deepseek-ai/dsh-client-locale")?.preference?.get()
+      // A browser-derived locale is not available to a background Host operation.
+      return !preference || /^zh(?:-|$)/i.test(preference) ? "zh" : "en"
+    },
   })
 
   ctx.inject(["webServer"], (web) => {
