@@ -37,7 +37,8 @@ export const roomWorkbenchStyles = `
 .bureau-room-row-top, .bureau-room-row-step { display: flex; min-width: 0; gap: 6px; align-items: baseline; }
 .bureau-room-row-top strong { flex: 1; font-weight: 600; }
 .bureau-room-row-step { align-items: center; }
-.bureau-room-row :is(strong, .bureau-room-row-step span) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bureau-room-row :is(strong, .bureau-room-row-step-title) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bureau-room-row-approval { display: inline-flex; flex: none; align-items: center; gap: 4px; margin-inline-start: auto; }
 .bureau-room-row-top time, .bureau-room-row-step, .bureau-room-list-note {
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxs-12);
@@ -154,6 +155,20 @@ export const roomWorkbenchStyles = `
 .bureau-room-step-failed { color: var(--dsw-alias-state-error-primary); }
 .bureau-room-people li { display: flex; align-items: center; gap: 8px; font: var(--dsw-font-xs-13); }
 .bureau-room-person-title { margin-inline-start: 6px; }
+.bureau-room-person-info { min-width: 0; }
+.bureau-room-person-activity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin-block-start: 3px; }
+.bureau-room-person-status, .bureau-room-person-queue {
+  font: var(--dsw-font-xxs-12); color: var(--dsw-alias-label-secondary);
+}
+.bureau-room-person-status { display: inline-flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.bureau-room-person-status svg { margin-block-start: 1px; }
+.bureau-room-person-elapsed { margin-inline-start: .25em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bureau-workbench .bureau-rooms button.bureau-room-person-status {
+  border: 0; border-radius: var(--dsw-radius-xs); background: none; padding: 0; text-align: start;
+  color: var(--dsw-alias-link); cursor: pointer; text-decoration: underline;
+}
+.bureau-room-person-status:focus-visible { outline: 2px solid var(--dsw-alias-link); outline-offset: 2px; }
+.bureau-room-person-status[aria-disabled=true] { opacity: .55; cursor: default; }
 .bureau-room-avatar {
   display: grid;
   place-items: center;

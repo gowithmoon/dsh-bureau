@@ -11,8 +11,10 @@ import { installCoordinator } from "../src/host/coordinator-host.js"
 import { createDirectory } from "../src/host/directory.js"
 import { createMemberAttachment, installDirect } from "../src/host/direct-host.js"
 import { createDirect } from "../src/host/direct.js"
+import { createRoomEvents } from "../src/host/room-events.js"
 import { openRoomMessages } from "../src/host/room-messages.js"
 import { createRooms } from "../src/host/rooms.js"
+import { roomsHandler } from "../src/host/rooms-http.js"
 import { installRoomTools } from "../src/host/room-tools.js"
 import { installTaskHost } from "../src/host/task-host.js"
 import { coordinatorPath } from "../src/shared/coordinator.js"
@@ -53,7 +55,7 @@ function nativeAgent(id: string, cwd: string) {
   } }
 }
 
-async function fixture() {
+async function fixture(events?: ReturnType<typeof createRoomEvents>) {
   const temp = mkdtempSync(join(tmpdir(), "bureau-dispatch-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages = openRoomMessages(join(temp, "messages.db"))
@@ -145,7 +147,7 @@ async function fixture() {
     },
     coordinatorPersona: async () => persona,
   })
-  let task = installTaskHost(host, bureau)
+  let task = installTaskHost(host, bureau, events?.publish)
   const { changedEmployees: [lin] } = await (await bureau.directory()).setEmployees([{ name: "Lin" }])
   const employeeId = lin!.id
   const facade = await bureau.rooms()
@@ -161,7 +163,7 @@ async function fixture() {
       messages = openRoomMessages(join(temp, "messages.db"))
       rooms = makeRooms()
       startupGate = gate
-      task = installTaskHost(host, bureau)
+      task = installTaskHost(host, bureau, events?.publish)
       return rooms
     },
     idle(agent: ReturnType<typeof nativeAgent>["agent"]) {
@@ -445,6 +447,60 @@ it("reports a running turn and matches concurrent approval decisions by request 
   await expect(f.rooms.readRoom("owner", f.room.id, {})).resolves.toMatchObject({ messages: [
     { content: "Begin" }, { content: "Keep this queued" },
   ] })
+})
+
+it("sends room SSE invalidations when a live task asks for approval and receives the decision", async () => {
+  const events = createRoomEvents()
+  const f = await fixture(events)
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const task = f.agents.get(f.create.mock.calls[0]![0].sessionId)!
+  task.agent.status = "running"
+  f.listeners["session/event"]?.(task.agent.session, task.append({ type: "turn/start", time: 1000, data: { turn: 1 } }))
+
+  const detailHandler = roomsHandler(f.bureau)
+  const server = createServer((req, res) => {
+    const handler = req.url === "/api/bureau/rooms/events" ? events.handler : detailHandler
+    void handler(req, res, { principal: { kind: "owner" } })
+  })
+  server.listen(0, "127.0.0.1")
+  cleanup.push(() => { events.close(); server.closeAllConnections(); server.close() })
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected TCP address")
+  const url = `http://127.0.0.1:${address.port}/api/bureau/rooms`
+  const signal = AbortSignal.timeout(2000)
+  const response = await fetch(`${url}/events`, { signal })
+  expect(response.status).toBe(200)
+  const frames = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ""
+  async function nextEvent() {
+    while (!buffer.includes("\n\n")) {
+      const { value, done } = await frames.read()
+      if (done) throw new Error("SSE disconnected")
+      buffer += value
+    }
+    const end = buffer.indexOf("\n\n")
+    const frame = buffer.slice(0, end)
+    buffer = buffer.slice(end + 2)
+    return frame
+  }
+  expect(await nextEvent()).toBe("event: ready\ndata: {}")
+  const commit = (type: string, data: unknown) => f.listeners["session/event"]?.(task.agent.session, task.append({ type, time: 1200, data }))
+  const read = async (query = "") => {
+    const result = await fetch(`${url}${query}`, { signal })
+    expect(result.status).toBe(200)
+    return result.json()
+  }
+  commit("approval/asked", { id: "a", toolName: "bash", arguments: "private" })
+  const invalidation = `event: room\ndata: ${JSON.stringify(f.room.id)}`
+  expect(await nextEvent()).toBe(invalidation)
+  expect((await read(`?id=${f.room.id}`)).memberStatus[0]).toMatchObject({ state: "awaiting_approval", pendingApprovalToolName: "bash" })
+  expect((await read())[0]).toMatchObject({ id: f.room.id, hasPendingApproval: true })
+  commit("approval/decided", { id: "a", outcome: "allowed-once" })
+  expect(await nextEvent()).toBe(invalidation)
+  expect((await read(`?id=${f.room.id}`)).memberStatus[0]).toMatchObject({ state: "working", startedAt: 1000 })
+  expect((await read())[0]).toMatchObject({ id: f.room.id, hasPendingApproval: false })
+  await frames.cancel()
 })
 
 it("does not count a wake already handed to DSH while the delivery checkpoint is pending", async () => {

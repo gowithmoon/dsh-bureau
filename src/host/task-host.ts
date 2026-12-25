@@ -45,7 +45,7 @@ interface TaskContext {
   workspaceRegistry: { list(): readonly { id: string; path: string }[] }
 }
 
-export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau) {
+export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau, memberStatusChanged?: (roomId: string) => void) {
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
@@ -57,6 +57,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const labels = coordinatorLabels(bureau.storage)
     const attaching = new Map<SessionAgent, Promise<boolean>>()
     const attached = new Map<SessionAgent, { member(): void; room(): void }>()
+    const tracked = new Map<SessionAgent["session"], string>()
     const unavailable = new WeakSet<SessionAgent>()
     const draining = new Map<string, Promise<Result>>()
     const coldReceipts = new Map<string, { until: number; result: Promise<boolean> }>()
@@ -84,13 +85,19 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
       status.remove(agent.id, agent)
+      const roomId = tracked.get(agent.session)
+      tracked.delete(agent.session)
+      if (live && roomId) memberStatusChanged?.(roomId)
       const dispose = attached.get(agent)
       attached.delete(agent)
       dispose?.room(); dispose?.member()
     }
     releaseSession = id => {
       status.remove(id)
-      for (const [agent, release] of attached) if (agent.id === id) release.room()
+      for (const [agent, release] of attached) if (agent.id === id) {
+        tracked.delete(agent.session)
+        release.room()
+      }
     }
     function attach(agent: SessionAgent) {
       if (!live || unavailable.has(agent)) return Promise.resolve(false)
@@ -117,7 +124,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             text: () => `Your task room id is ${binding.roomId}.` }))
         } catch (error) { for (const dispose of disposers.reverse()) dispose(); disposeMember(); throw error }
         attached.set(agent, { member: disposeMember, room() { for (const dispose of disposers.splice(0).reverse()) dispose() } })
+        tracked.set(agent.session, binding.roomId)
         status.add(agent)
+        if (agent.status === "running") memberStatusChanged?.(binding.roomId)
         return true
       })().finally(() => { attaching.delete(agent) })
       attaching.set(agent, task)
@@ -174,9 +183,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
       const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
+      const cancel = () => {
+        wakes.cancel(roomId, target)
+        if (employeeId !== undefined) memberStatusChanged?.(roomId)
+      }
       if (!live) return "session_unavailable"
       if (!wakes.next(roomId, target)) return
-      if (!await rooms.canDispatch(roomId, employeeId)) { wakes.cancel(roomId, target); return "skipped" }
+      if (!await rooms.canDispatch(roomId, employeeId)) { cancel(); return "skipped" }
       const { room } = await rooms.details(roomId)
       let agent: SessionAgent
       let sessionId = room.ownerSessionId
@@ -197,7 +210,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       } catch {
         if (!live) return restoreFailure
         if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
+          if (live) cancel()
           return "skipped"
         }
         if (employeeId !== undefined && live) await rooms.notifyTaskError(roomId, employeeId, "session_unavailable")
@@ -206,7 +219,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       while (live) {
         const names = { ...defaultLabels.zh, ...await labels.read() }
         if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) wakes.cancel(roomId, target)
+          if (live) cancel()
           return "skipped"
         }
         if (!live) return "session_unavailable"
@@ -234,10 +247,15 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             handedOff.set(batch.id, sessionId)
             return "sent"
           })
-          if (handoff === undefined) return "skipped"
+          if (handoff === undefined) {
+            if (live && employeeId !== undefined) memberStatusChanged?.(roomId)
+            return "skipped"
+          }
           if (handoff === "deferred") return
           if (handoff !== "sent") return handoff
         }
+        // A handed-off batch is no longer pending, even before the flush completes.
+        if (live && employeeId !== undefined) memberStatusChanged?.(roomId)
         if (!await ctx.sessions.flush(agent.session)) throw new Error("DSH session has no durability listener")
         if (live) { wakes.acknowledge(batch.id); handedOff.delete(batch.id); rooms.clearWakeWarning(roomId, target) }
       }
@@ -276,13 +294,22 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     ctx.on("session/event", (session, event) => {
       if (!live) return
       status.update(session, event)
+      if (event.type === "turn/start" || event.type === "turn/end" || event.type === "approval/asked" || event.type === "approval/decided") {
+        const roomId = tracked.get(session)
+        if (roomId) memberStatusChanged?.(roomId)
+      }
       if (event.type !== "turn/end") return
       const sessionId = session.header.id
       void bureau.handleTurnEnd(sessionId, event.data)
         .catch(() => { if (live) console.error("Bureau could not record task turn failure", { sessionId }) })
         .finally(() => recoverSoon(sessionId))
     })
-    ctx.on("agent/status", ({ agent, status }) => { if (status === "idle") recoverSoon(agent.id) })
+    ctx.on("agent/status", ({ agent, status }) => {
+      if (!live) return
+      const roomId = tracked.get(agent.session)
+      if (roomId) memberStatusChanged?.(roomId)
+      if (status === "idle") recoverSoon(agent.id)
+    })
     ctx.effect(() => {
       void bureau.rooms().then(async () => {
         if (!live) return

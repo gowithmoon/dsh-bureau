@@ -136,7 +136,7 @@ export function apply(ctx: HostContext): void {
   ctx.provide("bureau", bureau)
   installCoordinator(ctx, bureau, events.sessionRolesChanged, labels)
   direct = installDirect(ctx, bureau.storage, member, events.sessionRolesChanged)
-  task = installTaskHost(ctx, bureau)
+  task = installTaskHost(ctx, bureau, events.publish)
 
   ctx.inject(["webServer"], (web) => {
     web.effect(() => web.webServer.register({

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
+import type { RoomMemberSummary, WebRoomDetails, WebRoomListItem } from "../shared/rooms.js"
 import type { createBureau } from "./bureau.js"
 import { RoomError } from "./rooms.js"
 import { BodyTooLarge, readJson } from "./request-json.js"
@@ -22,7 +23,19 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
           }
           return send(200, await rooms.readMessages(id, { beforeSeq: number("beforeSeq"), afterSeq: number("afterSeq"), limit: number("limit") }))
         }
-        return send(200, id === null ? await rooms.list({ includeArchived: query.get("includeArchived") === "true" }) : await rooms.details(id))
+        if (id === null) {
+          const list = await rooms.list({ includeArchived: query.get("includeArchived") === "true" })
+          const items: WebRoomListItem[] = await Promise.all(list.map(async room => ({ ...room,
+            hasPendingApproval: (await rooms.readMemberStatus(room.id)).members.some(member => member.state === "awaiting_approval"),
+          })))
+          return send(200, items)
+        }
+        const detail = await rooms.details(id)
+        const { members } = await rooms.readMemberStatus(id)
+        const memberStatus = members.map(({ employeeId, sessionId, disabled, state, queuedWakes, turn, pendingApproval }): RoomMemberSummary => ({
+          employeeId, sessionId, disabled, state, queuedWakes, startedAt: turn?.startedAt, pendingApprovalToolName: pendingApproval?.toolName,
+        }))
+        return send(200, { ...detail, memberStatus } satisfies WebRoomDetails)
       }
       if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return send(405, { code: "invalid_input" }) }
       if (req.headers["x-bureau-request"] !== "1" || req.headers["sec-fetch-site"] === "cross-site") return send(403, { code: "forbidden" })

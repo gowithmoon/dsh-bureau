@@ -1,4 +1,5 @@
-import { roomsPath } from "../shared/rooms.js"
+import { memberStates } from "../shared/member-status.js"
+import { roomsPath, type RoomMemberSummary, type WebRoomDetails } from "../shared/rooms.js"
 
 export type RoomAction = { roomId: string } & ({ action: "rename"; title: string } | { action: "archive" | "restore" })
 
@@ -12,6 +13,23 @@ export async function requestRoom<T>(signal: AbortSignal, options: { id?: string
   })
   if (!response.ok) throw new Error("Room request failed")
   return response.json()
+}
+
+function validSummary(value: unknown): value is RoomMemberSummary {
+  const item = value as Partial<RoomMemberSummary> | null
+  return !!item && typeof item.employeeId === "string" && typeof item.disabled === "boolean" &&
+    item.state !== undefined && memberStates.includes(item.state) &&
+    typeof item.queuedWakes === "number" && Number.isSafeInteger(item.queuedWakes) && item.queuedWakes >= 0 &&
+    (item.sessionId === undefined || typeof item.sessionId === "string") &&
+    (item.startedAt === undefined || Number.isFinite(item.startedAt)) &&
+    (item.pendingApprovalToolName === undefined || typeof item.pendingApprovalToolName === "string")
+}
+
+export async function readRoomDetails(id: string, signal: AbortSignal): Promise<WebRoomDetails> {
+  const value = await requestRoom<WebRoomDetails | null>(signal, { id })
+  if (value?.room?.id !== id || !Array.isArray(value.participants) || !Array.isArray(value.memberStatus) ||
+    !value.memberStatus.every(validSummary)) throw new Error("Invalid room detail response")
+  return value
 }
 
 export function createRoomRefresh() {
