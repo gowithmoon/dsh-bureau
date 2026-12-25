@@ -52,7 +52,10 @@ function projection() {
       if (event.type === "turn/start" || event.type === "turn/end") {
         turnOpen = event.type === "turn/start"
         startedAt = turnOpen ? event.time : undefined
-        if (event.type === "turn/end" && typeof event.time === "number") {
+        if (turnOpen) {
+          lastActivity = undefined
+          lastOutput = undefined
+        } else if (typeof event.time === "number") {
           const data = event.data as { reason?: { kind?: unknown } } | null
           lastTurn = { endedAt: event.time, outcome: outcome(data?.reason?.kind) }
         }
@@ -103,8 +106,8 @@ function projection() {
   }
 }
 
-// Find the last ended turn and any turn after it, without loading older
-// history for live sessions. Fold new live events separately during this read.
+// Find the last ended turn and any later turn. Replaying that tail preserves
+// the previous outcome during a running turn without replaying older history.
 function recentBoundary(events: readonly NativeEvent[], cursor: { ended: boolean }) {
   for (let i = events.length - 1; i >= 0; i--) {
     const { type } = events[i]!

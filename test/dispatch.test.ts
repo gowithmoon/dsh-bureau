@@ -535,6 +535,57 @@ it("reports all turn outcomes and recovers the newest durable result once per co
   expect(f.readNative).toHaveBeenCalledExactlyOnceWith(id)
 })
 
+it.each([
+  { kind: "aborted", reason: { kind: "user" }, outcome: "stopped" },
+  { kind: "completed", outcome: "completed" },
+])("uses the same diagnostics after an output-free $outcome turn while loaded, cold, and reattached", async ({ outcome, ...reason }) => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })
+  const id = f.create.mock.calls[0]![0].sessionId
+  const task = f.agents.get(id)!
+  const query = async () => (JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId: f.room.id }, { agent: f.owner.agent }))).members[0]
+  const at = Date.now() - 5000
+  const emit = (type: string, offset: number, data: object) => f.listeners["session/event"]?.(
+    task.agent.session, task.append({ type, time: at + offset, data }))
+  task.agent.status = "running"
+  emit("turn/start", 0, { turn: 1 })
+  emit("assistant/message", 100, { turn: 1, step: 0, message: { content: [{ type: "text", text: "Previous output" }] } })
+  emit("turn/end", 200, { turn: 1, reason: { kind: "completed" } })
+  f.idle(task.agent)
+  expect(await query()).toMatchObject({ state: "idle", lastActivity: { at: at + 100, kind: "model" },
+    lastOutput: { text: "Previous output", truncated: false, at: at + 100 }, lastTurn: { endedAt: at + 200, outcome: "completed" } })
+
+  task.agent.status = "running"
+  emit("turn/start", 300, { turn: 2 })
+  const running = await query()
+  expect(running).toMatchObject({ state: "working", turn: { startedAt: at + 300 },
+    lastTurn: { endedAt: at + 200, outcome: "completed" } })
+  emit("turn/end", 400, { turn: 2, reason })
+  f.idle(task.agent)
+  const warm = await query()
+  expect(warm).toMatchObject({ state: "idle", lastTurn: { endedAt: at + 400, outcome } })
+
+  f.readNative.mockResolvedValue({ events: await task.agent.session.readEvents() })
+  f.agents.delete(id)
+  f.restart()
+  f.resolve.mockClear()
+  expect(await query()).toEqual(warm)
+  expect(f.readNative).toHaveBeenCalledExactlyOnceWith(id)
+  expect(f.resolve).not.toHaveBeenCalled()
+  for (const status of [warm, running]) {
+    expect(status).not.toHaveProperty("lastActivity")
+    expect(status).not.toHaveProperty("lastOutput")
+  }
+
+  f.agents.set(id, task)
+  await f.listeners["agent/created"]?.({ agent: task.agent })
+  expect(await query()).toEqual(warm)
+  expect(f.readNative).toHaveBeenCalledExactlyOnceWith(id)
+})
+
 it("reports only this session's running background jobs and subagents even when the turn has ended", async () => {
   const f = await fixture()
   const { attach } = coordinatorHost(f)
