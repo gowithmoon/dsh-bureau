@@ -299,6 +299,159 @@ it("stops the room once, keeping the owner's inbox but clearing the member's", a
   expect(f.create).toHaveBeenCalledTimes(1)
 })
 
+it("wakes the same coordinator once to check other rooms after a stop", async () => {
+  const f = await fixture(undefined, () => "en")
+  const other = await f.rooms.create("owner", { title: "Support", workspacePath: "/one" })
+  f.owner.agent.status = "running"
+  await f.rooms.postUserMessage(f.room.id, { content: "Pending work in Release" })
+  await f.rooms.postUserMessage(other.id, { content: "Pending work in Support" })
+
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: true, coordinator: "stopped", coordinatorWoken: true })
+  expect(f.owner.agent.followup).not.toHaveBeenCalled()
+  f.idle(f.owner.agent)
+  await vi.waitFor(() => expect(f.owner.agent.followup).toHaveBeenCalledTimes(2))
+  const wakes = vi.mocked(f.owner.agent.followup).mock.calls.map(([message]) => message.content[0]!.text)
+  expect(wakes.find(wake => wake.includes(f.room.id))).toMatch(/User stopped .*项目区.*Release[\s\S]*Do not assign[\s\S]*check the other/i)
+  expect(wakes.find(wake => wake.includes(f.room.id))).not.toMatch(/用户停止|bureau_read_room/)
+  expect(wakes.find(wake => wake.includes(other.id))).toContain("Support")
+})
+
+it("does not revoke or requeue a stop notice, even when stopping new work merged into it", async () => {
+  const f = await fixture(undefined, () => "zh")
+  await f.rooms.create("owner", { title: "Support", workspacePath: "/one" })
+  f.owner.agent.status = "running"
+  await f.rooms.postUserMessage(f.room.id, { content: "Original work" })
+  const [first, repeat] = await Promise.all([f.rooms.stopRoom(f.room.id), f.rooms.stopRoom(f.room.id)])
+  expect(first).toMatchObject({ stopped: true, coordinatorWoken: true })
+  expect(repeat).toMatchObject({ stopped: false, coordinatorWoken: false })
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).stoppable).toBe(false)
+
+  await f.rooms.postUserMessage(f.room.id, { content: "New owner work" })
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).stoppable).toBe(true)
+  const [newStop, newRepeat] = await Promise.all([f.rooms.stopRoom(f.room.id), f.rooms.stopRoom(f.room.id)])
+  expect(newStop).toMatchObject({ stopped: true, coordinatorWoken: false })
+  expect(newRepeat).toMatchObject({ stopped: false, coordinatorWoken: false })
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).stoppable).toBe(false)
+  expect(f.owner.agent.cancel).toHaveBeenCalledTimes(1)
+  expect((await f.rooms.readMessages(f.room.id, {})).messages.map(message => message.kind)).toEqual(["text", "system", "text", "system"])
+
+  f.idle(f.owner.agent)
+  await f.rooms.recoverWake(f.room.id, "coordinator")
+  expect(f.owner.agent.followup).toHaveBeenCalledTimes(1)
+  const [wake] = vi.mocked(f.owner.agent.followup).mock.calls[0]!
+  expect(wake.content[0]!.text).toContain("用户停止了项目区「Release」")
+  expect(wake.content[0]!.text).not.toMatch(/The user stopped|bureau_read_room/)
+})
+
+it("still delivers new owner work merged with a stop notice unless the user stops it", async () => {
+  const f = await fixture(undefined, () => "en")
+  await f.rooms.create("owner", { title: "Support", workspacePath: "/one" })
+  f.owner.agent.status = "running"
+  await f.rooms.postUserMessage(f.room.id, { content: "Original work" })
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ coordinatorWoken: true })
+  await f.rooms.postUserMessage(f.room.id, { content: "New owner work" })
+  f.owner.agent.status = "idle"
+  const reopened = f.restart()
+  await vi.waitFor(() => expect(f.owner.agent.followup).toHaveBeenCalledTimes(1))
+  const [wake] = vi.mocked(f.owner.agent.followup).mock.calls[0]!
+  expect(wake.content[0]!.text).toMatch(/The user stopped .*Release[^\n]*\n\n[^\n]*bureau_read_room/)
+  expect((await reopened.readRoom("owner", f.room.id, {})).messages.at(-1)?.content).toBe("New owner work")
+
+  f.owner.agent.status = "running"
+  await reopened.postUserMessage(f.room.id, { content: "Another assignment" })
+  expect(await reopened.stopRoom(f.room.id)).toMatchObject({ stopped: true, coordinatorWoken: true })
+  f.idle(f.owner.agent)
+  await reopened.recoverWake(f.room.id, "coordinator")
+  expect(f.owner.agent.followup).toHaveBeenCalledTimes(2)
+})
+
+it("does not wake for an archived sibling or a different coordinator's active room", async () => {
+  const f = await fixture()
+  const archived = await f.rooms.create("owner", { title: "Archived", workspacePath: "/one" })
+  await f.rooms.archive(archived.id)
+  await coordinatorBindings(f.bureau.storage).update(bindings => [
+    ...bindings, { kind: "coordinator", sessionId: "other-owner", workspace: { path: "/one", name: "One" }, preset: "default", createdAt: 2 },
+  ])
+  await f.rooms.create("other-owner", { title: "Different owner", workspacePath: "/one" })
+  f.owner.agent.status = "running"
+  await f.rooms.postUserMessage(f.room.id, { content: "Pending" })
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: true, coordinatorWoken: false })
+  f.idle(f.owner.agent)
+  await f.rooms.recoverWake(f.room.id, "coordinator")
+  expect(f.owner.agent.followup).not.toHaveBeenCalled()
+})
+
+it("preserves an archived room's protective wake and warning after native delivery fails", async () => {
+  const f = await fixture()
+  await f.rooms.create("owner", { title: "Support", workspacePath: "/one" })
+  await f.rooms.postUserMessage(f.room.id, { content: "Start member", mentions: [f.employeeId] })
+  const { sessionId } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
+  f.jobs.mockReturnValueOnce([{ id: "leftover", owner: sessionId, status: "running" }])
+  await f.rooms.archive(f.room.id)
+  f.flush.mockRejectedValueOnce(new Error("checkpoint unavailable"))
+
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: true, coordinatorWoken: false })
+  const warning = [{ target: "coordinator", code: "wake_failed" }]
+  expect((await f.rooms.details(f.room.id)).wakeWarnings).toEqual(warning)
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: false, coordinatorWoken: false })
+  expect((await f.rooms.details(f.room.id)).wakeWarnings).toEqual(warning)
+  expect(f.owner.agent.followup).toHaveBeenCalledTimes(1)
+
+  const reopened = f.restart()
+  await vi.waitFor(async () => expect((await reopened.details(f.room.id)).wakeWarnings).toBeUndefined())
+  expect(f.owner.agent.followup).toHaveBeenCalledTimes(1)
+  const [wake] = vi.mocked(f.owner.agent.followup).mock.calls[0]!
+  expect(wake.content[0]!.text).toMatch(/用户停止了项目区「Release」[^\n]*\n\nThe user stopped .*Release/)
+  expect(wake.content[0]!.text).toContain(`\n\nroomId: ${f.room.id}`)
+  expect((await reopened.details(f.room.id)).room.archived).toBe(true)
+  expect((await reopened.readMessages(f.room.id, { afterSeq: 1 })).messages).toMatchObject([{ kind: "system" }])
+})
+
+it("only delivers the stop notice when the room is archived with new owner work merged into it", async () => {
+  const f = await fixture()
+  await f.rooms.create("owner", { title: "Support", workspacePath: "/one" })
+  f.owner.agent.status = "running"
+  await f.rooms.postUserMessage(f.room.id, { content: "Original work" })
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ coordinatorWoken: true })
+  await f.rooms.postUserMessage(f.room.id, { content: "Not for delivery after archive" })
+  await f.rooms.archive(f.room.id)
+
+  f.idle(f.owner.agent)
+  await f.rooms.recoverWake(f.room.id, "coordinator")
+  expect(f.owner.agent.followup).toHaveBeenCalledTimes(1)
+  const [wake] = vi.mocked(f.owner.agent.followup).mock.calls[0]!
+  expect(wake.content[0]!.text).toContain("用户停止了项目区「Release」")
+  expect(wake.content[0]!.text).not.toContain("bureau_read_room")
+  await f.rooms.restore(f.room.id)
+  await f.rooms.recoverWake(f.room.id, "coordinator")
+  expect(f.owner.agent.followup).toHaveBeenCalledTimes(1)
+})
+
+it("recovers the stop notice on the owner's next idle event if an earlier delivery was already resolving", async () => {
+  const f = await fixture()
+  await f.rooms.create("owner", { title: "Support", workspacePath: "/one" })
+  f.owner.agent.status = "running"
+  let enter!: () => void
+  let fail!: () => void
+  const entered = new Promise<void>(resolve => { enter = resolve })
+  f.resolve.mockImplementationOnce(async () => {
+    enter()
+    await new Promise<void>(resolve => { fail = resolve })
+    return { error: { code: "gateway/unavailable" } }
+  })
+  const posting = f.rooms.postUserMessage(f.room.id, { content: "Revoke while opening owner" })
+  await entered
+  const stopping = f.rooms.stopRoom(f.room.id)
+  await vi.waitFor(() => expect(f.owner.agent.cancel).toHaveBeenCalledTimes(1))
+  fail()
+  await posting
+  expect(await stopping).toMatchObject({ stopped: true, coordinatorWoken: true })
+  f.idle(f.owner.agent)
+  await vi.waitFor(() => expect(f.owner.agent.followup).toHaveBeenCalledTimes(1))
+  expect(vi.mocked(f.owner.agent.followup).mock.calls[0]![0].content[0]!.text).toContain("用户停止了项目区「Release」")
+  await vi.waitFor(async () => expect((await f.rooms.details(f.room.id)).wakeWarnings).toBeUndefined())
+})
+
 it("stops background-only work in an archived task without changing its previous turn outcome", async () => {
   const f = await fixture()
   await f.rooms.postUserMessage(f.room.id, { content: "Begin", mentions: [f.employeeId] })

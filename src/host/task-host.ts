@@ -8,6 +8,7 @@ import { installRoomTools } from "./room-tools.js"
 import type { RoomWake, TaskStopOutcome, WakeWarning } from "./rooms.js"
 import type { StopRoomResult } from "../shared/rooms.js"
 import { silentText, type BureauLanguage } from "./silent-text.js"
+import { stoppedWakeText } from "./stopped-wake-text.js"
 import { createTaskStatus, type NativeEvent } from "./task-status.js"
 
 type Bureau = ReturnType<typeof createBureau>
@@ -365,11 +366,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
       const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
-      const cancel = () => rooms.cancelWake(roomId, target)
       if (!live) return "session_unavailable"
       const initialWake = wakes.next(roomId, target)
       if (!initialWake) return
-      if (!await rooms.canDispatch(roomId, employeeId)) { cancel(); return "skipped" }
+      if (!await rooms.canDispatchWake(roomId, target)) return "skipped"
       if (!wakes.next(roomId, target)) return "skipped"
       const { room } = await rooms.details(roomId)
       let agent: SessionAgent
@@ -383,17 +383,14 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
           // The owner is already known even if native resolution fails. Associate
           // the pending wake so this owner's next turn boundary can recover it.
           wakes.bind(roomId, target, sessionId)
-          if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) return "wake_failed"
+          if (!(await coordinators.read()).some(binding => binding.sessionId === sessionId)) throw new Error("Owner unavailable")
           const resolved = await ctx.sessionController.resolveAgent(sessionId)
-          if (!("agent" in resolved) || resolved.agent.id !== sessionId) return restoreFailure
+          if (!("agent" in resolved) || resolved.agent.id !== sessionId) throw new Error("Owner unavailable")
           agent = resolved.agent
         }
       } catch {
         if (!live) return restoreFailure
-        if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) cancel()
-          return "skipped"
-        }
+        if (!await rooms.canDispatchWake(roomId, target)) return "skipped"
         const pending = wakes.next(roomId, target)
         if (!pending) return "skipped"
         if (pending.id !== initialWake.id) return drain(roomId, target)
@@ -406,10 +403,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       }
       while (live) {
         const overrides = await labels.read()
-        if (!await rooms.canDispatch(roomId, employeeId)) {
-          if (live) cancel()
-          return "skipped"
-        }
+        if (!await rooms.canDispatchWake(roomId, target)) return "skipped"
         if (!live) return "session_unavailable"
         if (unavailable.has(agent)) return restoreFailure
         wakes.bind(roomId, target, sessionId)
@@ -433,8 +427,10 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             if (current?.id !== batch.id || current.sessionId !== sessionId) return "retry"
             const names = { ...defaultLabels.zh, ...overrides }
             const sender = current.senderName ?? (current.senderKind === "coordinator" ? names.coordinator : "用户")
-            const text = current.reason === "silent" ? silentText(language?.(), overrides).wake(sender, room.title, room.id, !!current.multipleSilent) :
+            const regular = current.reason === "stopped" ? undefined :
+              current.reason === "silent" ? silentText(language?.(), overrides).wake(sender, room.title, room.id, !!current.multipleSilent) :
               `${sender}在${names.room}「${room.title}」${{ mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[current.reason]}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
+            const text = current.hasStopped ? stoppedWakeText(language?.(), overrides, room, regular) : regular!
             wakes.claim(batch.id)
             // followup can start the driver synchronously. The exact ID must be
             // available before the claim, and survive native enqueue + restart.

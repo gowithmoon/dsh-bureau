@@ -234,7 +234,7 @@ it("upgrades v3 message history and retries the same failure when durable wake e
   close()
   sql(`DROP TABLE error_events; DROP TABLE silent_reminders; DROP TABLE task_wake_origins; DROP TABLE task_wake_rounds;
     DROP INDEX task_signals; ALTER TABLE messages DROP COLUMN notice;
-    ALTER TABLE wakes DROP COLUMN multiple_silent; PRAGMA user_version = 3`)
+    ALTER TABLE wakes DROP COLUMN multiple_silent; ALTER TABLE wakes DROP COLUMN has_stopped; PRAGMA user_version = 3`)
   bureau = open()
   rooms = await bureau.rooms()
   const fail = () => bureau.handleTurnEnd("task-a", { turn: 1, reason: { kind: "error", error: { code: "PRIVATE_DATA" } } })
