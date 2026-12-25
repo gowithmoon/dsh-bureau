@@ -76,10 +76,10 @@ interface TaskContext {
 }
 
 export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Bureau, options: {
-  language?: () => BureauLanguage
+  language?: () => BureauLanguage | undefined
   memberStatusChanged?: (roomId: string) => void
 } = {}) {
-  const { language = () => "zh", memberStatusChanged } = options
+  const { language, memberStatusChanged } = options
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
@@ -340,10 +340,9 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             // for the room mutation queue; render the version being claimed.
             const current = wakes.next(roomId, target)
             if (current?.id !== batch.id || current.sessionId !== sessionId) return "retry"
-            const locale = current.reason === "silent" ? language() : "zh"
-            const names = { ...defaultLabels[locale], ...overrides }
+            const names = { ...defaultLabels.zh, ...overrides }
             const sender = current.senderName ?? (current.senderKind === "coordinator" ? names.coordinator : "用户")
-            const text = current.reason === "silent" ? silentText(locale, names).wake(sender, room.title, room.id, !!current.multipleSilent) :
+            const text = current.reason === "silent" ? silentText(language?.(), overrides).wake(sender, room.title, room.id, !!current.multipleSilent) :
               `${sender}在${names.room}「${room.title}」${{ mention: "点名了你", report: `发来${names.report}`, user: "发了消息", error: "遇到了任务错误" }[current.reason]}。请用 bureau_read_room 读取任务群（roomId: ${room.id}）。`
             wakes.claim(batch.id)
             // followup can start the driver synchronously. The exact ID must be
@@ -440,9 +439,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         if (outcome === "completed" && task.rooms.taskSignal(task.roomId, task.employeeId) === claimed.signal) {
           void labels.read().then(overrides => {
             if (!live) return
-            const locale = language()
-            const names = { ...defaultLabels[locale], ...overrides }
-            return task.rooms.notifyTaskSilence(sessionId, task.roomId, task.employeeId, silentText(locale, names).message)
+            return task.rooms.notifyTaskSilence(sessionId, task.roomId, task.employeeId, silentText(language?.(), overrides).message)
           }).catch(() => { if (live) console.error("Bureau could not record a silent task turn", { sessionId }) })
         }
       }

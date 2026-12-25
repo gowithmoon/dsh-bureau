@@ -142,7 +142,7 @@ export function apply(ctx: HostContext): void {
       const config = ctx.get("config") as { resolveConfigByPackage(name: string): { preference?: { get(): string | undefined } } | undefined } | undefined
       const preference = config?.resolveConfigByPackage("@deepseek-ai/dsh-client-locale")?.preference?.get()
       // A browser-derived locale is not available to a background Host operation.
-      return !preference || /^zh(?:-|$)/i.test(preference) ? "zh" : "en"
+      if (preference) return /^zh(?:-|$)/i.test(preference) ? "zh" : "en"
     },
   })
 

@@ -55,7 +55,7 @@ function nativeAgent(id: string, cwd: string) {
   } }
 }
 
-async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: () => "zh" | "en") {
+async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: () => "zh" | "en" | undefined) {
   const temp = mkdtempSync(join(tmpdir(), "bureau-dispatch-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages = openRoomMessages(join(temp, "messages.db"))
@@ -250,7 +250,7 @@ it("creates one native task session per room and employee, including simultaneou
 })
 
 it("writes a system message and wakes only the owning coordinator after an exact Bureau wake ends silently", async () => {
-  const { rooms, room, employeeId, owner, direct, agents, create, startTurn, turnEnd } = await fixture()
+  const { rooms, room, employeeId, owner, direct, agents, create, startTurn, turnEnd } = await fixture(undefined, () => "zh")
   await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
   const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
   startTurn(task, 1, vi.mocked(task.followup).mock.calls[0]![0])
@@ -264,8 +264,28 @@ it("writes a system message and wakes only the owning coordinator after an exact
   expect(owner.agent.followup).toHaveBeenCalledWith(expect.objectContaining({ content: [
     { type: "text", text: expect.stringContaining(`项目区「Release」本轮结束但没有回执。请用 bureau_read_room 读取项目区（roomId: ${room.id}）。`) },
   ] }))
+  expect(vi.mocked(owner.agent.followup).mock.lastCall![0].content[0]!.text).not.toContain("finished the turn")
   expect(direct.agent.followup).not.toHaveBeenCalled()
   expect(task.followup).toHaveBeenCalledOnce()
+})
+
+it("uses both languages for background silent notices when the browser locale is automatic", async () => {
+  const { rooms, room, employeeId, owner, agents, create, labels, startTurn, turnEnd } = await fixture()
+  await labels.update(() => ({ room: "Workgroup", report: "Check-in" }))
+  await rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+  startTurn(task, 1, vi.mocked(task.followup).mock.lastCall![0])
+  turnEnd(task, 1)
+  await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+  const notice = (await rooms.readMessages(room.id, {})).messages.at(-1)
+  expect(notice).toMatchObject({ notice: "silent", senderName: "Lin" })
+  expect(notice?.content).toContain("Lin本轮结束但没有Check-in")
+  expect(notice?.content).toContain("Lin finished the turn without a Check-in")
+  const wake = vi.mocked(owner.agent.followup).mock.lastCall![0].content[0]!.text
+  expect(wake).toContain("Lin在Workgroup「Release」本轮结束但没有Check-in")
+  expect(wake).toContain("Lin finished the turn in Workgroup “Release” without a Check-in")
+  expect(wake).toContain(room.id)
+  expect(wake.match(/bureau_read_room/g)).toHaveLength(1)
 })
 
 it("localizes a silent notification and snapshots the member name and custom room and report labels", async () => {
