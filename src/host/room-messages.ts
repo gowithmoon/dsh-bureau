@@ -54,6 +54,8 @@ export function openRoomMessages(path: string) {
       CREATE TABLE silent_reminders (room_id TEXT NOT NULL, employee_id TEXT NOT NULL, PRIMARY KEY (room_id, employee_id));
       CREATE TABLE task_wake_origins (id TEXT PRIMARY KEY, session_id TEXT NOT NULL);
       CREATE INDEX task_wake_session ON task_wake_origins (session_id);
+      CREATE TABLE task_wake_rounds (session_id TEXT PRIMARY KEY, turn INTEGER NOT NULL,
+        wake_id TEXT NOT NULL, signal INTEGER NOT NULL);
       CREATE INDEX task_signals ON messages (room_id, sender_employee_id, seq)
         WHERE sender_kind = 'employee' AND (kind = 'report' OR mentions <> '[]');
       PRAGMA user_version = 5;
@@ -98,9 +100,15 @@ export function openRoomMessages(path: string) {
       AND sender_kind = 'employee' AND (kind = 'report' OR mentions <> '[]') ORDER BY seq DESC LIMIT 1`)
     const rememberTaskWake = db.prepare(`INSERT INTO task_wake_origins (id, session_id) VALUES (?, ?)
       ON CONFLICT (id) DO UPDATE SET session_id = excluded.session_id`)
-    const ownsTaskWake = db.prepare("SELECT 1 FROM task_wake_origins WHERE id = ? AND session_id = ?")
     const forgetTaskWake = db.prepare("DELETE FROM task_wake_origins WHERE id = ? AND session_id = ?")
     const forgetTaskSession = db.prepare("DELETE FROM task_wake_origins WHERE session_id = ?")
+    const forgetTaskRound = db.prepare("DELETE FROM task_wake_rounds WHERE session_id = ?")
+    const claimTaskRound = db.prepare(`INSERT OR IGNORE INTO task_wake_rounds (session_id, turn, wake_id, signal)
+      SELECT session_id, ?, id, ? FROM task_wake_origins WHERE id = ? AND session_id = ?`)
+    const stepTaskRound = db.prepare(`DELETE FROM task_wake_origins WHERE session_id = ? AND id =
+      (SELECT wake_id FROM task_wake_rounds WHERE session_id = ? AND turn = ?)`)
+    const endTaskRound = db.prepare(`DELETE FROM task_wake_rounds WHERE session_id = ? AND turn = ?
+      RETURNING wake_id AS wakeId, signal`)
     type Message = Omit<RoomMessage, "seq" | "id" | "createdAt">
     function transaction<T>(task: () => T): T {
       db.exec("BEGIN IMMEDIATE")
@@ -123,9 +131,15 @@ export function openRoomMessages(path: string) {
       taskSignal: (roomId: string, employeeId: string) => (taskSignal.get(roomId, employeeId) as { seq: number } | undefined)?.seq ?? 0,
       taskWakeOrigins: {
         remember: (id: string, sessionId: string) => { rememberTaskWake.run(id, sessionId) },
-        owns: (id: string, sessionId: string) => !!ownsTaskWake.get(id, sessionId),
         forget: (id: string, sessionId: string) => { forgetTaskWake.run(id, sessionId) },
-        forgetSession: (sessionId: string) => { forgetTaskSession.run(sessionId) },
+        forgetSession: (sessionId: string) => transaction(() => {
+          forgetTaskSession.run(sessionId)
+          forgetTaskRound.run(sessionId)
+        }),
+        start: (sessionId: string) => { forgetTaskRound.run(sessionId) },
+        claim: (sessionId: string, turn: number, id: string, signal: number) => { claimTaskRound.run(turn, signal, id, sessionId) },
+        step: (sessionId: string, turn: number) => { stepTaskRound.run(sessionId, sessionId, turn) },
+        end: (sessionId: string, turn: number) => endTaskRound.get(sessionId, turn) as { wakeId: string; signal: number } | undefined,
       },
       appendSilent(roomId: string, employeeId: string, message: Omit<Message, "kind">, targets: readonly WakeTarget[]) {
         return transaction(() => {

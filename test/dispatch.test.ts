@@ -170,9 +170,11 @@ async function fixture(language: () => "zh" | "en" = () => "zh") {
       listeners["agent/status"]?.({ agent, status: "idle" })
     },
     startTurn(agent: Agent, turn: number, message?: Parameters<Agent["followup"]>[0]) {
-      listeners["session/event"]?.(agent.session, { type: "turn/start", data: { turn } })
+      const append = (event: Parameters<ReturnType<typeof nativeAgent>["append"]>[0]) =>
+        listeners["session/event"]?.(agent.session, agents.get(agent.id)!.append(event))
+      append({ type: "turn/start", data: { turn } })
       if (message) listeners["agent/inbox/claimed"]?.({ agent, message, turn })
-      listeners["session/event"]?.(agent.session, { type: "step/start", data: { turn, step: 1 } })
+      append({ type: "step/start", data: { turn, step: 1 } })
     },
     turnEnd(agent: Agent, turn?: number, reason: object = { kind: "completed" }) {
       listeners["session/event"]?.(agent.session, { type: "turn/end", data: turn === undefined ? {} : { turn, reason } })
@@ -309,6 +311,29 @@ it("recognizes a Bureau-owned native inbox item first claimed after Host restart
   turnEnd(task, 1)
   await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
   expect((await rooms.readMessages(room.id, {})).messages.at(-1)?.notice).toBe("silent")
+})
+
+it.each(["silent", "report", "mention"])("keeps exact turn attribution across live Host reattachment: %s", async activity => {
+  const f = await fixture()
+  const { room, employeeId, owner, agents, create, listeners, startTurn, turnEnd } = f
+  await f.rooms.postUserMessage(room.id, { content: "Check in", mentions: [employeeId] })
+  const task = agents.get(create.mock.calls[0]![0].sessionId)!.agent
+  task.status = "running"
+  startTurn(task, 1, vi.mocked(task.followup).mock.lastCall![0])
+  if (activity !== "silent") {
+    await f.rooms.sendMessage(task.id, room.id, activity === "report" ? { kind: "report", content: "Result" } :
+      { content: "Review please", mentions: ["coordinator"] })
+    await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+    vi.mocked(owner.agent.followup).mockClear()
+  }
+  const rooms = f.restart()
+  await listeners["agent/created"]?.({ agent: task })
+  turnEnd(task, 1)
+  if (activity === "silent") await vi.waitFor(() => expect(owner.agent.followup).toHaveBeenCalledOnce())
+  else await new Promise<void>(resolve => setImmediate(resolve))
+  const reminders = (await rooms.readMessages(room.id, {})).messages.filter(message => message.notice === "silent")
+  expect(reminders).toHaveLength(activity === "silent" ? 1 : 0)
+  expect(owner.agent.followup).toHaveBeenCalledTimes(reminders.length)
 })
 
 it.each(["error", "aborted", "native", "same text", "late claim", "report", "mention", "archived", "disabled", "removed"])(

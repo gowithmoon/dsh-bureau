@@ -65,7 +65,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const coldReceipts = new Map<string, { until: number; result: Promise<boolean> }>()
     type Rooms = Awaited<ReturnType<Bureau["rooms"]>>
     type Task = { rooms: Rooms; roomId: string; employeeId: string }
-    type Round = { turn: number; started: boolean; signal: number; wakeId?: string }
+    type Round = { turn: number; started: boolean; signal: number }
     const tasks = new WeakMap<SessionAgent["session"], Task>()
     const rounds = new WeakMap<SessionAgent["session"], Round>()
     let live = true
@@ -296,8 +296,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       if (!live || unavailable.has(agent)) return
       const task = tasks.get(agent.session)
       const round = rounds.get(agent.session)
-      if (task && round?.turn === turn && !round.started && task.rooms.taskWakeOrigins.owns(message.id, agent.id))
-        round.wakeId = message.id
+      if (task && round?.turn === turn && !round.started)
+        task.rooms.taskWakeOrigins.claim(agent.id, turn, message.id, round.signal)
     })
     ctx.on("agent/inbox/discarded", ({ agent, message }) => {
       if (live) tasks.get(agent.session)?.rooms.taskWakeOrigins.forget(message.id, agent.id)
@@ -310,22 +310,24 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const data = event.data as { turn?: number; reason?: { kind?: string } } | null
       const turn = data?.turn
       if (event.type === "turn/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
+        task.rooms.taskWakeOrigins.start(session.header.id)
         rounds.set(session, { turn, started: false, signal: task.rooms.taskSignal(task.roomId, task.employeeId) })
       }
       const round = rounds.get(session)
-      if (event.type === "step/start" && task && round && round.turn === data?.turn) {
-        round.started = true
-        if (round.wakeId) task.rooms.taskWakeOrigins.forget(round.wakeId, session.header.id)
+      if (event.type === "step/start" && task && typeof turn === "number" && Number.isSafeInteger(turn)) {
+        if (round?.turn === turn) round.started = true
+        task.rooms.taskWakeOrigins.step(session.header.id, turn)
       }
       if (event.type !== "turn/end") return
       const sessionId = session.header.id
       rounds.delete(session)
-      if (task && round?.wakeId && round.turn === turn) {
+      const claimed = task && typeof turn === "number" && Number.isSafeInteger(turn) && task.rooms.taskWakeOrigins.end(sessionId, turn)
+      if (task && claimed) {
         const outcome = data?.reason?.kind
-        // Errors and stops can return an unopened claim to the native inbox.
-        if (!round.started && (outcome === "completed" || outcome === "blocked"))
-          task.rooms.taskWakeOrigins.forget(round.wakeId, sessionId)
-        if (outcome === "completed" && task.rooms.taskSignal(task.roomId, task.employeeId) === round.signal) {
+        // Errors and stops can return an unopened claim to the native inbox;
+        // a completed or blocked turn cannot, even when no model step opened.
+        if (outcome === "completed" || outcome === "blocked") task.rooms.taskWakeOrigins.forget(claimed.wakeId, sessionId)
+        if (outcome === "completed" && task.rooms.taskSignal(task.roomId, task.employeeId) === claimed.signal) {
           void labels.read().then(overrides => {
             if (!live) return
             const locale = language()
