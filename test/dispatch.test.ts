@@ -21,6 +21,7 @@ import { coordinatorPath } from "../src/shared/coordinator.js"
 
 type Host = Parameters<Parameters<typeof installTaskHost>[0]['inject']>[1] extends (host: infer H) => void ? H : never
 type Agent = ReturnType<Host['agents']['list']>[number]
+type NativeInput = { id: string; source?: { kind: string; form?: string; senderSessionId?: string } }
 type Guard = Parameters<Agent['ctx']['tools']['guard']>[0]
 interface Tool { name: string; execute(args: unknown, exec: { agent: Agent }): Promise<string>; output: { render(args: unknown, value: string): unknown } }
 const cleanup: (() => void)[] = []
@@ -32,8 +33,16 @@ function nativeAgent(id: string, cwd: string) {
   const sections = new Map<string, () => string>()
   const hooks = new Set<Parameters<Agent["ctx"]["on"]>[1]>()
   const events: Awaited<ReturnType<Agent["session"]["readEvents"]>>[number][] = []
+  const nextTurn: NativeInput[] = []
+  const nextStep: NativeInput[] = []
   const agent: Agent & { status: "idle" | "running" } = { id, status: "idle", session: { header: { id, cwd }, get seq() { return events.length }, async readEvents(from?: number, to?: number) { return events.slice(from, to) } },
-    inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn<Agent["cancel"]>(),
+    inbox: { nextTurn, nextStep, remove(id: string) {
+      for (const queue of [nextStep, nextTurn]) {
+        const index = queue.findIndex(message => message.id === id)
+        if (index !== -1) { queue.splice(index, 1); return true }
+      }
+      return false
+    } }, cancel: vi.fn<Agent["cancel"]>(),
     followup: vi.fn(message => { events.push({ type: "agent/inbox/spliced", data: { inserted: [message] } }) }), ctx: {
     tools: {
       register(options) { const tool = options as Tool; tools.set(tool.name, tool); return () => { tools.delete(tool.name) } },
@@ -107,6 +116,7 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
     "agent/created"?: (event: { agent: Agent }) => void | Promise<undefined>
     "agent/disposed"?: (event: { agent: Agent }) => void | Promise<undefined>
     "agent/status"?: (event: { agent: Agent; status: Agent["status"] }) => void
+    "agent/inbox/inserted"?: (event: { agent: Agent; message: NativeInput }) => void
     "agent/inbox/claimed"?: (event: { agent: Agent; message: Parameters<Agent["followup"]>[0]; turn: number }) => void
     "subagent/start"?: (event: { runId: string; provider: string; parentSessionId: string; id: string; local: boolean }) => void
     "subagent/end"?: (event: { runId: string; provider: string; parentSessionId: string; id: string; local: boolean; stopReason: string }) => void
@@ -127,11 +137,20 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   const readNative = vi.fn(async (_id: string): Promise<{ events: Awaited<ReturnType<Agent["session"]["readEvents"]>> }> => ({ events: [] }))
   const jobs = vi.fn((_owner: string): { id: string; owner?: string; label?: string; status: string }[] => [])
   const kill = vi.fn<(_id: string, _owner: string, _reason: string) => "requested" | "already-finished">(() => "requested")
+  const jobWaiters = new Map<string, () => void>()
+  function waitJob(id: string, _timeout: number, owner: string, signal: AbortSignal) {
+    return new Promise<void>(resolve => {
+      const key = JSON.stringify([owner, id])
+      const done = () => { jobWaiters.delete(key); signal.removeEventListener("abort", done); resolve() }
+      jobWaiters.set(key, done)
+      signal.addEventListener("abort", done, { once: true })
+    })
+  }
   const subagents = vi.fn(async (_owner: string): Promise<{ id: string; kind: string; label?: string; activity?: string; mode?: string; parentId?: string }[]> => [])
   const interrupt = vi.fn<(_id: string, _authority: { kind: "user" }) => void>()
   const flush = vi.fn<Host["sessions"]["flush"]>(async () => true)
   const host: Host = {
-    get: key => key === "jobs" ? { list: jobs, kill } : key === "subagents" ? { listDescendants: subagents, interrupt } : undefined,
+    get: key => key === "jobs" ? { list: jobs, kill, wait: waitJob } : key === "subagents" ? { listDescendants: subagents, interrupt } : undefined,
     inject: (_deps, apply) => apply(host), effect: acquire => { disposeTask = acquire(); cleanup.push(() => disposeTask()) },
     on: (event, callback) => { Object.assign(listeners, { [event]: callback }) },
     agents: { list: () => [...agents.values()].map(item => item.agent) },
@@ -177,6 +196,10 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
   const facade = await bureau.rooms()
   const room = await facade.create("owner", { title: "Release", workspacePath: "/one", participantIds: [employeeId] })
   return { bureau, labels, rooms: facade, room, employeeId, owner, direct, agents, create, resolve, listeners, flush, directs, onChange, readNative, readReceipt, listWorkspaces, jobs, subagents, kill, interrupt,
+    settleJob(owner: string, id: string, announce: () => void) {
+      const waiter = jobWaiters.get(JSON.stringify([owner, id]))
+      if (waiter) waiter(); else announce() // DSH tool-jobs skips delivery if settlement released a live waiter.
+    },
     atDeletion(callback: () => void) { deletionReached = callback },
     onNextDepartmentRead(callback: () => void) { onDepartmentRead = callback },
     onAttachMember(callback: (agent: Agent) => Promise<void>) { attachingMember = callback },
@@ -193,6 +216,25 @@ async function fixture(events?: ReturnType<typeof createRoomEvents>, language?: 
       return rooms
     },
     idle(agent: ReturnType<typeof nativeAgent>["agent"]) {
+      agent.status = "idle"
+      listeners["agent/status"]?.({ agent, status: "idle" })
+    },
+    sendToIdle(agent: ReturnType<typeof nativeAgent>["agent"], message: NativeInput, turn: number) {
+      // rc.4 emits insertion synchronously, then reserves a waking driver even
+      // if an observer removed the message. Reservation emits running before turn/start.
+      const inbox = agent.inbox.nextTurn as NativeInput[]
+      inbox.push(message)
+      listeners["agent/inbox/inserted"]?.({ agent, message })
+      let aborted = false
+      vi.mocked(agent.cancel).mockImplementationOnce(() => { aborted = true })
+      agent.status = "running"
+      listeners["agent/status"]?.({ agent, status: "running" })
+      if (!aborted) {
+        const append = (type: string, data: object) => listeners["session/event"]?.(agent.session, agents.get(agent.id)!.append({ type, data }))
+        append("turn/start", { turn })
+        if (inbox.shift()) append("step/start", { turn, step: 1 })
+        append("turn/end", { turn, reason: { kind: "completed" } })
+      }
       agent.status = "idle"
       listeners["agent/status"]?.({ agent, status: "idle" })
     },
@@ -529,6 +571,51 @@ it("can stop an archived room with partial failures without retrying a child tha
   expect(f.interrupt).toHaveBeenCalledExactlyOnceWith("child", { kind: "user" })
   expect((await f.rooms.details(f.room.id)).room.archived).toBe(true)
   expect((await f.rooms.readMessages(f.room.id, { afterSeq: 1 })).messages).toMatchObject([{ kind: "system" }])
+})
+
+it("stays stopped when an interrupted child settles after idle, then accepts a new assignment", async () => {
+  const f = await fixture()
+  await f.rooms.postUserMessage(f.room.id, { content: "Assign", mentions: [f.employeeId] })
+  const { sessionId } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
+  const member = f.agents.get(sessionId)!
+  const child = { id: "child", provider: "native", runId: "run", local: true, parentSessionId: sessionId }
+  f.subagents.mockResolvedValue([{ id: child.id, kind: "child", activity: "running", parentId: sessionId }])
+  f.startTurn(member.agent, 1)
+  f.turnEnd(member.agent, 1)
+  expect(await f.bureau.stopMember("owner", f.room.id, f.employeeId, "Stop child")).toMatchObject({ result: "stopped" })
+  // The child may leave the visible catalog before delivering its notice; a
+  // concurrent status read must not release the stop's settlement guard.
+  f.subagents.mockResolvedValue([])
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).stoppable).toBe(false)
+  f.sendToIdle(member.agent, { id: "late-notice", source: { kind: "subagent-settled", form: "notice", senderSessionId: child.id } }, 2)
+  f.listeners["subagent/end"]?.({ ...child, stopReason: "aborted" })
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).status.members).toMatchObject([{ state: "idle", stopped: true }])
+  expect((await member.agent.session.readEvents()).filter(event => event.type === "turn/start")).toHaveLength(1)
+
+  await f.rooms.postUserMessage(f.room.id, { content: "Assign again", mentions: [f.employeeId] })
+  const wake = vi.mocked(member.agent.followup).mock.calls.at(-1)![0]
+  f.sendToIdle(member.agent, wake, 2)
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).status.members[0]?.stopped).toBeUndefined()
+  expect((await member.agent.session.readEvents()).filter(event => event.type === "step/start")).toHaveLength(2)
+})
+
+it("does not wake for an owned job killed by Stop even when it settles before the interrupted child", async () => {
+  const f = await fixture()
+  await f.rooms.postUserMessage(f.room.id, { content: "Assign", mentions: [f.employeeId] })
+  const { sessionId } = (await f.rooms.taskSessionFor(f.room.id, f.employeeId))!
+  const member = f.agents.get(sessionId)!
+  const child = { id: "child", provider: "native", runId: "run", local: true, parentSessionId: sessionId }
+  f.jobs.mockReturnValue([{ id: "stopped-job", owner: sessionId, status: "running" }])
+  f.subagents.mockResolvedValue([{ id: child.id, kind: "child", activity: "running", parentId: sessionId }])
+  expect(await f.rooms.stopRoom(f.room.id)).toMatchObject({ stopped: true })
+  const inject = (id: string) => (member.agent.inbox.nextStep as NativeInput[]).push({ id, source: { kind: "tool-jobs", form: "notice" } })
+  f.settleJob(sessionId, "stopped-job", () => inject("stale-job-notice"))
+  f.sendToIdle(member.agent, { id: "late-child-notice", source: { kind: "subagent-settled", form: "notice", senderSessionId: child.id } }, 1)
+  f.listeners["subagent/end"]?.({ ...child, stopReason: "aborted" })
+  expect((await f.rooms.detailsWithMemberStatus(f.room.id)).status.members).toMatchObject([{ state: "idle", stopped: true }])
+
+  f.settleJob(sessionId, "unrelated-job", () => f.sendToIdle(member.agent, { id: "valid-job-notice", source: { kind: "tool-jobs", form: "notice" } }, 1))
+  expect((await member.agent.session.readEvents()).filter(event => event.type === "step/start")).toHaveLength(1)
 })
 
 it("does not load a cold task to stop it, but still revokes its pending wake", async () => {
@@ -1618,6 +1705,7 @@ it.each(["receipt", "diagnostics"])("shares the failed cold log cooldown across 
   // diagnostic reader alone encounters the initial Host failure.
   if (first === "diagnostics") f.readReceipt.mockResolvedValueOnce(false)
   vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(now)
   try {
     const readFirst = first === "receipt" ? receipt : diagnostics
     const readSecond = first === "receipt" ? diagnostics : receipt

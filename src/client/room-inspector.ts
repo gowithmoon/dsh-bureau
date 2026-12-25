@@ -135,6 +135,7 @@ export function RoomInspector({ id, detail, labels, t, language, shown, focusPar
   const closeButton = React.useRef<HTMLButtonElement>(null)
   const participantsHeading = React.useRef<HTMLHeadingElement>(null)
   const confirmation = React.useRef<HTMLDivElement>(null)
+  const inspector = React.useRef<HTMLElement>(null)
   const returnFocus = React.useRef<"stop" | "archive" | undefined>(undefined)
   const date = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
   React.useLayoutEffect(() => {
@@ -147,7 +148,8 @@ export function RoomInspector({ id, detail, labels, t, language, shown, focusPar
     if (shown) (focusParticipants ? participantsHeading : closeButton).current?.focus()
   }, [shown, focusParticipants])
   React.useLayoutEffect(() => {
-    if (!shown || (confirming === "archive" && room.archived)) {
+    // `shown` opens the compact drawer; the wide inspector is always visible.
+    if (confirming && (!inspector.current?.getClientRects().length || (confirming === "archive" && room.archived))) {
       returnFocus.current = undefined
       confirm(undefined)
     }
@@ -167,7 +169,7 @@ export function RoomInspector({ id, detail, labels, t, language, shown, focusPar
     confirm(undefined)
     dismiss()
   }
-  return h("aside", { id, className: "bureau-room-inspector", "aria-label": t("roomDetails"), "data-bureau-room-inspector": shown },
+  return h("aside", { id, ref: inspector, className: "bureau-room-inspector", "aria-label": t("roomDetails"), "data-bureau-room-inspector": shown },
   h("header", { className: "bureau-room-inspector-header" }, h("h2", null, t("roomDetails")),
     button(h("svg", { width: 14, height: 14, viewBox: "0 0 16 16", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": true },
       h("path", { d: marks.failed })), { ref: closeButton, "aria-label": t("roomCloseDetails"), onClick: close })),

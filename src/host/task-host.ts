@@ -5,17 +5,18 @@ import type { createBureau } from "./bureau.js"
 import { coordinatorBindings, coordinatorLabels } from "./coordinator.js"
 import type { MemberAgent } from "./member-access.js"
 import { installRoomTools } from "./room-tools.js"
-import type { RoomWake, TaskStopOutcome, WakeWarning } from "./rooms.js"
+import type { RoomWake, TaskSessionIdentity, TaskStopOutcome, WakeWarning } from "./rooms.js"
 import type { StopRoomResult } from "../shared/rooms.js"
 import { silentText, type BureauLanguage } from "./silent-text.js"
 import { stoppedWakeText } from "./stopped-wake-text.js"
 import { createTaskStatus, type NativeEvent } from "./task-status.js"
 
 type Bureau = ReturnType<typeof createBureau>
+type NativeInboxMessage = { id: string; source?: { kind: string; form?: string; senderSessionId?: string } }
 interface SessionAgent extends MemberAgent {
   session: { header: { id: string; cwd?: string }; readonly seq: number; readEvents(from?: number, to?: number): Promise<readonly NativeEvent[]> }
   readonly status: "idle" | "running"
-  readonly inbox: { readonly nextTurn: readonly unknown[]; readonly nextStep: readonly unknown[] }
+  readonly inbox: { readonly nextTurn: readonly unknown[]; readonly nextStep: readonly unknown[]; remove(id: string): boolean }
   cancel(cause: { kind: "user" }, options?: { keepInbox?: boolean }): void
   ctx: MemberAgent["ctx"] & { tools: { register(options: object): () => void } }
   followup(message: { id: string; role: "user"; source: { kind: "user" }; content: { type: "text"; text: string }[] }): void
@@ -39,7 +40,11 @@ interface BackgroundRow { id: string; label?: string }
 interface Jobs {
   list(owner: string): readonly (BackgroundRow & { owner?: string; status: string })[]
   kill(id: string, owner: string, reason: string): "requested" | "already-finished"
+  wait(id: string, timeoutMs: number, owner: string, signal: AbortSignal): Promise<unknown>
 }
+// Match DSH tool-jobs' default maximum wait as a cleanup bound for producers
+// that never settle. The stop itself never waits for settlement or a timer.
+const stoppedJobWaitLimit = 600_000
 const runningJobs = (jobs: Jobs | undefined, id: string) =>
   (jobs?.list(id) ?? []).filter(job => job.owner === id && job.status === "running")
 interface SubagentRun { runId: string; parentSessionId: string; id: string; local: boolean }
@@ -48,21 +53,22 @@ interface Subagents {
   interrupt(id: string, authority: { kind: "user" }): void
 }
 const backgroundIdentity = ({ id, label }: BackgroundRow) => ({ id, ...(label !== undefined && { label }) })
-async function runningSubagents(subagents: Subagents | undefined, id: string, externalRuns: ReadonlyMap<string, SubagentRun>, tolerateFailure: boolean): Promise<MemberBackground["subagents"]> {
+type RunningChild = BackgroundRow & { parentId?: string }
+async function runningSubagents(subagents: Subagents | undefined, id: string, externalRuns: ReadonlyMap<string, SubagentRun>, tolerateFailure: boolean): Promise<RunningChild[]> {
   let children: Awaited<ReturnType<Subagents["listDescendants"]>> = []
   try { children = await subagents?.listDescendants(id) ?? [] }
   catch (error) { if (!tolerateFailure) throw error }
   const catalog = new Map(children.filter(child => child.kind === "child").map(child => [child.id, child]))
-  const running = new Map<string, BackgroundRow>()
+  const running = new Map<string, RunningChild>()
   for (const child of catalog.values()) {
-    if (child.mode !== "external" && child.activity === "running") running.set(child.id, backgroundIdentity(child))
+    if (child.mode !== "external" && child.activity === "running") running.set(child.id, child)
   }
   for (const run of externalRuns.values()) {
     const parent = catalog.get(run.parentSessionId)
     if (run.parentSessionId !== id && !parent) continue
     const child = catalog.get(run.id)
     if (child && child.parentId !== run.parentSessionId) continue
-    running.set(run.id, backgroundIdentity(child ?? run))
+    running.set(run.id, { ...backgroundIdentity(child ?? run), parentId: run.parentSessionId })
   }
   return [...running.values()]
 }
@@ -72,6 +78,7 @@ interface TaskContext {
   effect(acquire: () => () => void, label: string): unknown
   on(event: "agent/created" | "agent/disposed", callback: (event: { agent: SessionAgent }) => void | Promise<undefined>): unknown
   on(event: "agent/status", callback: (event: { agent: SessionAgent; status: SessionAgent["status"] }) => void): unknown
+  on(event: "agent/inbox/inserted", callback: (event: { agent: SessionAgent; message: NativeInboxMessage }) => void): unknown
   on(event: "agent/inbox/claimed", callback: (event: { agent: SessionAgent; message: { id: string }; turn: number }) => void): unknown
   on(event: "agent/inbox/discarded", callback: (event: { agent: SessionAgent; message: { id: string } }) => void): unknown
   on(event: "subagent/start" | "subagent/end", callback: (event: SubagentRun) => void): unknown
@@ -96,8 +103,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   let releaseSession: ((id: string) => void) | undefined
   let readWakeReceipt: ((id: string, sessionId: string) => Promise<boolean>) | undefined
   let readStatus: ReturnType<typeof createTaskStatus>["read"] | undefined
-  let stopTask: ((target: { sessionId: string; workspacePath: string }) => Promise<TaskStopOutcome>) | undefined
-  let taskHasWork: ((target: { sessionId: string; workspacePath: string }) => Promise<boolean>) | undefined
+  let stopTask: ((target: TaskSessionIdentity) => Promise<TaskStopOutcome>) | undefined
+  let taskHasWork: ((target: TaskSessionIdentity) => Promise<boolean>) | undefined
   let stopCoordinator: ((id: string) => StopRoomResult["coordinator"]) | undefined
   const handedOff = new Map<string, string>()
   host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
@@ -120,7 +127,11 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     // DSH remains running while a cancelled driver unwinds. Signal each live
     // turn only once, without waiting inside the membership queue.
     const cancelled = new WeakSet<SessionAgent>()
-    const interrupted = new Map<string, SessionAgent>()
+    // Keep interrupted IDs through the end event, not merely while catalogued.
+    // An unloaded child can still have a settlement notice on its way.
+    const interrupted = new Map<string, { owner: SessionAgent; parent: SessionAgent | undefined }>()
+    const removedIdleNotice = new WeakSet<SessionAgent>()
+    const stoppedJobWaits = new Set<AbortController>()
     let observingRooms: Rooms | undefined
     let live = true
     async function openRooms() {
@@ -167,7 +178,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const subagentService = ctx.get("subagents") as Subagents | undefined
       const [snapshot, subagents] = await Promise.all([status.read(id), runningSubagents(subagentService, id, externalRuns, true)])
       const jobs = ctx.get("jobs") as Jobs | undefined
-      return { ...snapshot, background: { subagents, jobs: runningJobs(jobs, id).map(backgroundIdentity) } }
+      return { ...snapshot, background: { subagents: subagents.map(backgroundIdentity), jobs: runningJobs(jobs, id).map(backgroundIdentity) } }
     }
     const liveAgent = (id: string) => ctx.agents.list().find(item => item.id === id)
     const idleInbox = (agent: SessionAgent) => !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length
@@ -175,8 +186,26 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       !unavailable.has(agent) && agent.session.header.id === sessionId && agent.session.header.cwd === workspacePath
     async function activeChildren(agent: SessionAgent, service: Subagents | undefined, tolerateFailure: boolean) {
       const children = await runningSubagents(service, agent.id, externalRuns, tolerateFailure)
-      for (const [id, owner] of interrupted) if (owner === agent && !children.some(child => child.id === id)) interrupted.delete(id)
       return children.filter(child => !interrupted.has(child.id))
+    }
+    function stopJob(jobs: Jobs, id: string, owner: string) {
+      // DSH tool-jobs treats a settlement that released a live wait as already
+      // delivered, so only the job we kill loses its automatic notice. A wait
+      // does not consume its output. Install it before kill can settle the job.
+      const waiter = new AbortController()
+      stoppedJobWaits.add(waiter)
+      try {
+        void jobs.wait(id, stoppedJobWaitLimit, owner, waiter.signal).catch(error => {
+          if (live && !waiter.signal.aborted) console.warn("Bureau could not observe a stopped job", { id, owner }, error)
+        }).finally(() => { stoppedJobWaits.delete(waiter) })
+        const outcome = jobs.kill(id, owner, "User stopped task")
+        if (outcome !== "requested") waiter.abort()
+        return outcome
+      } catch (error) {
+        stoppedJobWaits.delete(waiter)
+        waiter.abort()
+        throw error
+      }
     }
     taskHasWork = async ({ sessionId, workspacePath }) => {
       const agent = liveAgent(sessionId)
@@ -207,7 +236,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         const jobs = ctx.get("jobs") as Jobs | undefined
         for (const job of runningJobs(jobs, sessionId)) {
           active = true
-          try { if (jobs!.kill(job.id, sessionId, "User stopped task") === "requested") stopped = true }
+          try { if (stopJob(jobs!, job.id, sessionId) === "requested") stopped = true }
           catch { failed = true }
         }
       } catch { failed = true }
@@ -216,7 +245,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         for (const child of await activeChildren(agent, service, false)) {
           active = true
           try {
-            interrupted.set(child.id, agent)
+            interrupted.set(child.id, { owner: agent, parent: liveAgent(child.parentId ?? agent.id) })
             service!.interrupt(child.id, { kind: "user" }); stopped = true
           } catch { interrupted.delete(child.id); failed = true }
         }
@@ -477,7 +506,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     })
     ctx.on("agent/created", async ({ agent }) => { await attachOnLifecycle(agent); return undefined })
     ctx.on("agent/disposed", ({ agent }) => {
-      for (const [id, owner] of interrupted) if (owner === agent) interrupted.delete(id)
+      for (const [id, { owner }] of interrupted) if (owner === agent) interrupted.delete(id)
       detach(agent)
     })
     ctx.on("subagent/start", ({ runId, parentSessionId, id, local }) => {
@@ -491,16 +520,26 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     })
     ctx.on("subagent/end", ({ runId, parentSessionId, id }) => {
       externalRuns.delete(runId)
+      const parent = interrupted.get(id)?.parent
+      if (parent) removedIdleNotice.delete(parent)
       interrupted.delete(id)
       if (live) {
-        const parent = liveAgent(parentSessionId)
-        const roomId = parent && provenanceTask(parent.session)?.roomId
+        const liveParent = liveAgent(parentSessionId)
+        const roomId = liveParent && provenanceTask(liveParent.session)?.roomId
         if (roomId) memberStatusChanged?.(roomId)
       }
     })
     const recoverSoon = (sessionId: string) => {
       void recover(sessionId).catch(error => { if (live) console.error("Bureau deferred wake failed", { sessionId }, error) })
     }
+    ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+      const source = message.source
+      if (!live || source?.kind !== "subagent-settled" || source.form !== "notice" || !source.senderSessionId ||
+        interrupted.get(source.senderSessionId)?.parent !== agent) return
+      // rc.4 sends the waking notice before publishing subagent/end, even
+      // when the child's Session has already left the descendant catalog.
+      if (agent.inbox.remove(message.id) && agent.status === "idle") removedIdleNotice.add(agent)
+    })
     ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {
       if (!live || unavailable.has(agent) || agent.id !== agent.session.header.id) return
       const task = provenanceTask(agent.session)
@@ -555,6 +594,13 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     })
     ctx.on("agent/status", ({ agent, status }) => {
       if (!live) return
+      // Removing the only waking message stops a latched wake, but an already
+      // idle rc.4 Agent still reserves a driver. Cancel that empty reservation
+      // before turn/start without clearing any unrelated pending input.
+      if (status === "running" && removedIdleNotice.delete(agent) && idleInbox(agent)) {
+        cancelled.add(agent)
+        agent.cancel({ kind: "user" }, { keepInbox: true })
+      }
       const roomId = tasks.get(agent.session)?.roomId
       if (roomId) memberStatusChanged?.(roomId)
       if (status === "idle") { cancelled.delete(agent); recoverSoon(agent.id) }
@@ -579,6 +625,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         coldReceipts.clear()
         externalRuns.clear()
         interrupted.clear()
+        for (const wait of stoppedJobWaits) wait.abort()
+        stoppedJobWaits.clear()
         handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
       }
@@ -586,8 +634,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   })
   return {
     status: (id: string, diagnostics?: boolean) => readStatus?.(id, diagnostics) ?? Promise.resolve({ running: false }),
-    stop: (target: { sessionId: string; workspacePath: string }) => stopTask?.(target) ?? Promise.resolve({ stopped: false, unavailable: true }),
-    hasWork: (target: { sessionId: string; workspacePath: string }) => taskHasWork?.(target) ?? Promise.resolve(false),
+    stop: (target: TaskSessionIdentity) => stopTask?.(target) ?? Promise.resolve({ stopped: false, unavailable: true }),
+    hasWork: (target: TaskSessionIdentity) => taskHasWork?.(target) ?? Promise.resolve(false),
     stopCoordinator: (id: string) => stopCoordinator?.(id) ?? "unavailable",
     wasWakeHandedOff: (wakeId: string, sessionId: string) => readWakeReceipt?.(wakeId, sessionId) ?? false,
     wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
