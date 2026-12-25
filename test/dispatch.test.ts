@@ -110,7 +110,7 @@ async function fixture() {
     return item ? { agent: item.agent } : { error: { code: "session/not-found" } }
   })
   let disposeTask: () => void
-  const readNative = vi.fn(async (_id: string) => {})
+  const readNative = vi.fn(async (_id: string): Promise<{ events: Awaited<ReturnType<Agent["session"]["readEvents"]>> }> => ({ events: [] }))
   const flush = vi.fn<Host["sessions"]["flush"]>(async () => true)
   const host: Host = {
     inject: (_deps, apply) => apply(host), effect: acquire => { disposeTask = acquire(); cleanup.push(() => disposeTask()) },
@@ -134,9 +134,15 @@ async function fixture() {
     wasWakeHandedOff: (id, sessionId) => task.wasWakeHandedOff(id, sessionId),
   })
   let rooms = makeRooms()
+  let startupGate: Promise<void> | undefined
   const persona = createCoordinatorPersona({ labels, personaSettings: coordinatorPersona(storage) })
   const bureau = createBureau({ storage: { ready: async () => true } }, {
-    storage, attachMember: member.attach, directory: async () => directory, rooms: async () => rooms,
+    storage, attachMember: member.attach, directory: async () => directory, async rooms() {
+      const gate = startupGate
+      startupGate = undefined
+      if (gate) await gate
+      return rooms
+    },
     coordinatorPersona: async () => persona,
   })
   let task = installTaskHost(host, bureau)
@@ -149,11 +155,12 @@ async function fixture() {
     failNextBindingWrite() { failBindingWrite = true },
     failNextBindingDelete() { failBindingDelete = true },
     failNextRoomWrite() { failRoomWrite = true },
-    restart() {
+    restart(gate?: Promise<void>) {
       disposeTask()
       messages.close()
       messages = openRoomMessages(join(temp, "messages.db"))
       rooms = makeRooms()
+      startupGate = gate
       task = installTaskHost(host, bureau)
       return rooms
     },
@@ -488,6 +495,51 @@ it("recovers a pending approval from a live turn already running when Bureau att
   expect(unloaded).toMatchObject({ state: "idle", sessionId: id })
   expect(unloaded).not.toHaveProperty("pendingApproval")
   expect(unloaded).not.toHaveProperty("turn")
+})
+
+it("uses durable native receipts to count only undelivered work before restart recovery, without mutating either session", async () => {
+  const f = await fixture()
+  const { attach } = coordinatorHost(f)
+  await attach({ agent: f.owner.agent })
+  const second = await f.rooms.create("owner", { title: "Next release", workspacePath: "/one", participantIds: [f.employeeId] })
+  f.flush.mockResolvedValueOnce(false) // Native append succeeds before Bureau can acknowledge it.
+  await f.rooms.postUserMessage(f.room.id, { content: "Already delivered", mentions: [f.employeeId] })
+  f.flush.mockResolvedValueOnce(false)
+  await f.rooms.postUserMessage(second.id, { content: "Not delivered yet", mentions: [f.employeeId] })
+  const [sentId, unsentId] = f.create.mock.calls.map(([{ sessionId }]) => sessionId)
+  const sent = f.agents.get(sentId!)!
+  const unsent = f.agents.get(unsentId!)!
+  const durablySent = await sent.agent.session.readEvents()
+  // The second native append did not survive the simulated crash.
+  f.readNative.mockImplementation(async id => ({ events: id === sentId ? durablySent : [] }))
+  f.agents.delete(sentId!)
+  f.agents.delete(unsentId!)
+  let resumeDrain!: () => void
+  const holdDrain = new Promise<void>(resolve => { resumeDrain = resolve })
+  const reopened = f.restart(holdDrain)
+  f.create.mockClear(); f.resolve.mockClear(); f.flush.mockClear(); f.onChange.mockClear()
+  const query = async (roomId: string) => JSON.parse(await f.owner.tools.get("bureau_member_status")!
+    .execute({ roomId }, { agent: f.owner.agent }))
+  try {
+    expect(await query(f.room.id)).toMatchObject({ members: [{ state: "idle", queuedWakes: 0 }] })
+    expect(await query(second.id)).toMatchObject({ members: [{ state: "queued", queuedWakes: 1 }] })
+    expect(await query(f.room.id)).toMatchObject({ members: [{ state: "idle", queuedWakes: 0 }] })
+    expect(await query(second.id)).toMatchObject({ members: [{ state: "queued", queuedWakes: 1 }] })
+    expect(f.readNative.mock.calls.map(([id]) => id)).toEqual([sentId, unsentId])
+    expect(f.create).not.toHaveBeenCalled()
+    expect(f.resolve).not.toHaveBeenCalled()
+    expect(f.flush).not.toHaveBeenCalled()
+    expect(f.onChange).not.toHaveBeenCalled()
+    expect(await reopened.readRoom("owner", f.room.id, {})).toMatchObject({ messages: [{ content: "Already delivered" }] })
+    expect(await reopened.readRoom("owner", second.id, {})).toMatchObject({ messages: [{ content: "Not delivered yet" }] })
+  } finally {
+    f.agents.set(sentId!, sent)
+    const restoredUnsent = nativeAgent(unsentId!, "/one")
+    f.agents.set(unsentId!, restoredUnsent)
+    resumeDrain()
+    await vi.waitFor(() => expect(restoredUnsent.agent.followup).toHaveBeenCalledOnce())
+    expect(sent.agent.followup).toHaveBeenCalledOnce()
+  }
 })
 
 it("guides the coordinator through delegation, progress, and direct replies on every turn", async () => {

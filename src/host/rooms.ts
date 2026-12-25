@@ -111,7 +111,7 @@ interface Dependencies {
   onTaskRemoved?(sessionId: string): void
   onSessionRolesChange?(): void
   taskStatus?(sessionId: string): Promise<TaskStatus> | undefined
-  wasWakeHandedOff?(wakeId: string, sessionId: string): boolean
+  wasWakeHandedOff?(wakeId: string, sessionId: string): boolean | Promise<boolean>
 }
 
 export function createRooms(deps: Dependencies) {
@@ -224,8 +224,9 @@ export function createRooms(deps: Dependencies) {
       if (!employee) return
       const binding = await verifiedTask(bindings.get(id))
       const status = binding && await deps.taskStatus?.(binding.sessionId)
-      const queuedWakes = deps.messages.wakes.forTarget(room.id, id)
-        .filter(wake => !wake.claimed || wake.sessionId === null || !deps.wasWakeHandedOff?.(wake.id, wake.sessionId)).length
+      const delivered = await Promise.all(deps.messages.wakes.forTarget(room.id, id).map(async wake =>
+        wake.claimed !== 0 && wake.sessionId !== null && await deps.wasWakeHandedOff?.(wake.id, wake.sessionId)))
+      const queuedWakes = delivered.filter(result => !result).length
       const state = !binding ? "not_started" : status?.running
         ? status.pendingApproval ? "awaiting_approval" : "working"
         : queuedWakes > 0 ? "queued" : "idle"

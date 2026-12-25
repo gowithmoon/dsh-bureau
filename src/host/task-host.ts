@@ -16,7 +16,7 @@ interface SessionAgent extends MemberAgent {
 }
 function hasWakeReceipt(events: readonly NativeEvent[], id: string) {
   return events.some(event => event.type === "agent/inbox/spliced" &&
-    (event.data as { inserted: { id: string }[] }).inserted.some(item => item.id === id))
+    (event.data as { inserted?: { id: string }[] } | null)?.inserted?.some(item => item.id === id))
 }
 function isConfirmedNativeLoss(error: unknown) {
   const code = (error as { code?: string } | null)?.code
@@ -37,7 +37,7 @@ interface TaskContext {
   on(event: "session/event", callback: (session: SessionAgent["session"], event: NativeEvent) => void): unknown
   sessions: { flush(session: SessionAgent["session"]): Promise<boolean> }
   agents: { list(): readonly SessionAgent[] }
-  sessionQuery: { readSession(id: string): Promise<unknown> }
+  sessionQuery: { readSession(id: string): Promise<{ events: readonly NativeEvent[] }> }
   sessionController: {
     create(input: { workspaceId: string; sessionId: string }): Promise<{ sessionId: string; agentPreset?: string }>
     resolveAgent(id: string): Promise<{ agent: SessionAgent } | { error: unknown }>
@@ -49,6 +49,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   type Result = WakeWarning | "skipped" | undefined
   let deliver: ((roomId: string, target: string) => Promise<Result>) | undefined
   let releaseSession: ((id: string) => void) | undefined
+  let readWakeReceipt: ((id: string, sessionId: string) => Promise<boolean>) | undefined
   const status = createTaskStatus()
   const handedOff = new Map<string, string>()
   host.inject(["agents", "sessions", "sessionController", "sessionQuery", "workspaceRegistry"], ctx => {
@@ -58,7 +59,28 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
     const attached = new Map<SessionAgent, { member(): void; room(): void }>()
     const unavailable = new WeakSet<SessionAgent>()
     const draining = new Map<string, Promise<Result>>()
+    const coldReceipts = new Map<string, { until: number; result: Promise<boolean> }>()
     let live = true
+    readWakeReceipt = async (id, sessionId) => {
+      if (handedOff.get(id) === sessionId) return true
+      const agent = ctx.agents.list().find(item => item.id === sessionId && item.session.header.id === sessionId && !unavailable.has(item))
+      if (agent) return hasWakeReceipt(await agent.session.readEvents().catch(() => []), id)
+
+      // An unacknowledged claim can survive the process. The read-only DSH
+      // query replays the whole cold log, so only ambiguous claims reach it.
+      // Cache results (including failed reads) and share in-flight reads.
+      const key = JSON.stringify([sessionId, id])
+      const now = Date.now()
+      const previous = coldReceipts.get(key)
+      if (previous && previous.until > now) return previous.result
+      coldReceipts.delete(key)
+      if (coldReceipts.size >= 256) coldReceipts.delete(coldReceipts.keys().next().value!)
+      const receipt = { until: Infinity, result: Promise.resolve().then(() => ctx.sessionQuery.readSession(sessionId))
+        .then(({ events }) => hasWakeReceipt(events, id)).catch(() => false)
+        .finally(() => { receipt.until = Date.now() + 15_000 }) }
+      coldReceipts.set(key, receipt)
+      return receipt.result
+    }
     const detach = (agent: SessionAgent) => {
       unavailable.add(agent)
       status.remove(agent.id, agent)
@@ -272,6 +294,8 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
         live = false
         deliver = undefined
         releaseSession = undefined
+        readWakeReceipt = undefined
+        coldReceipts.clear()
         handedOff.clear()
         for (const agent of attached.keys()) detach(agent)
       }
@@ -279,7 +303,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
   })
   return {
     status: status.read,
-    wasWakeHandedOff: (wakeId: string, sessionId: string) => handedOff.get(wakeId) === sessionId,
+    wasWakeHandedOff: (wakeId: string, sessionId: string) => readWakeReceipt?.(wakeId, sessionId) ?? false,
     wake: ({ room, target }: RoomWake): Promise<Result> => deliver?.(room.id, target) ?? Promise.resolve("session_unavailable"),
     release: (id: string) => releaseSession?.(id),
   }
