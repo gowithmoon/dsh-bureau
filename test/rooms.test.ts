@@ -16,7 +16,7 @@ const cleanup: (() => void)[] = []
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose() })
 
 function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<typeof createRooms>[0]["wake"], onChange?: (id: string) => void,
-  taskStatus?: Parameters<typeof createRooms>[0]["taskStatus"]) {
+  taskStatus?: Parameters<typeof createRooms>[0]["taskStatus"], wasWakeHandedOff?: Parameters<typeof createRooms>[0]["wasWakeHandedOff"]) {
   const temp = mkdtempSync(join(tmpdir(), "bureau-rooms-"))
   cleanup.push(() => rmSync(temp, { recursive: true, force: true }))
   let messages: ReturnType<typeof openRoomMessages> | undefined
@@ -27,7 +27,7 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
     const directory = createDirectory({ storage, skills: { list: async () => [] }, mcp: { list: async () => [] },
       async onEmployeeDelete(id) { await rooms.removeEmployee(id); await beforeEmployeeDelete?.() } })
     const rooms = createRooms({ storage, directory, messages: messages ??= openRoomMessages(join(temp, "messages.db")),
-      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake, onChange, taskStatus,
+      isCoordinator: async id => id === "coordinator-a" || id === "coordinator-b", wake, onChange, taskStatus, wasWakeHandedOff,
       isDirect: async id => id === "direct-a",
       workspaces: async () => [{ path: "/registered", name: "Registered" }],
     })
@@ -41,6 +41,50 @@ function fixture(beforeEmployeeDelete?: () => Promise<void>, wake?: Parameters<t
   }
   return { open, close, storage, sql }
 }
+
+it.each(["status", "receipt", "approval list"])("lets unrelated writes proceed while room A awaits %s", async waitFor => {
+  let signalEntered!: () => void, release!: () => void
+  const entered = new Promise<void>(resolve => { signalEntered = resolve })
+  const released = new Promise<void>(resolve => { release = resolve })
+  let rooms!: Awaited<ReturnType<ReturnType<typeof createBureau>["rooms"]>>
+  const block = async () => { signalEntered(); await released }
+  const bureau = fixture(undefined, async ({ room, target }) => {
+    rooms.wakes.bind(room.id, target, "task-a")
+    rooms.wakes.claim(rooms.wakes.next(room.id, target)!.id)
+    return undefined
+  }, undefined, async () => {
+    if (waitFor !== "receipt") await block()
+    return { running: false }
+  }, async () => {
+    if (waitFor === "receipt") await block()
+    return false
+  }).open()
+  rooms = await bureau.rooms()
+  const directory = await bureau.directory()
+  const { changedEmployees: [lin, sam] } = await directory.setEmployees([{ name: "Lin" }, { name: "Sam" }])
+  const a = await rooms.create("coordinator-a", { title: "A", workspacePath: "/registered", participantIds: [lin!.id] })
+  const b = await rooms.create("coordinator-b", { title: "B", workspacePath: "/registered", participantIds: [sam!.id] })
+  await rooms.bindRoomSession(a.id, lin!.id, "task-a")
+  if (waitFor === "receipt") await rooms.postUserMessage(a.id, { content: "Wake A", mentions: [lin!.id] })
+  const read = waitFor === "approval list" ? rooms.listWithPendingApproval() : rooms.detailsWithMemberStatus(a.id)
+  let saved, changed
+  try {
+    await entered
+    const post = rooms.sendMessage("coordinator-b", b.id, { content: "Post in B" }).then(value => { saved = value })
+    const edit = directory.setEmployees([{ id: lin!.id, name: "Lin renamed" }]).then(value => { changed = value })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(saved).toMatchObject({ seq: 1 })
+    expect(changed).toMatchObject({ changedEmployees: [{ name: "Lin renamed" }] })
+    await Promise.all([post, edit])
+  } finally {
+    release()
+    const result = await read
+    if ("detail" in result) {
+      expect(result.detail.participants).toMatchObject([{ name: "Lin" }])
+      expect(result.status.members).toMatchObject([{ name: "Lin", sessionId: "task-a", queuedWakes: waitFor === "receipt" ? 1 : 0 }])
+    }
+  }
+})
 
 it("lists an employee's current task sessions and progress, including archived and not-yet-awakened rooms", async () => {
   const wake = vi.fn(), onChange = vi.fn()
