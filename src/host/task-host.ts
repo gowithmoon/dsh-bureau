@@ -217,10 +217,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
       const { wakes } = rooms
       const employeeId = target === "coordinator" ? undefined : target
       const restoreFailure = employeeId === undefined ? "wake_failed" : "session_unavailable"
-      const cancel = () => {
-        wakes.cancel(roomId, target)
-        if (employeeId !== undefined) memberStatusChanged?.(roomId)
-      }
+      const cancel = () => rooms.cancelWake(roomId, target)
       if (!live) return "session_unavailable"
       if (!wakes.next(roomId, target)) return
       if (!await rooms.canDispatch(roomId, employeeId)) { cancel(); return "skipped" }
@@ -281,10 +278,7 @@ export function installTaskHost(host: Pick<TaskContext, "inject">, bureau: Burea
             handedOff.set(batch.id, sessionId)
             return "sent"
           })
-          if (handoff === undefined) {
-            if (live && employeeId !== undefined) memberStatusChanged?.(roomId)
-            return "skipped"
-          }
+          if (handoff === undefined) return "skipped"
           if (handoff === "deferred") return
           if (handoff !== "sent") return handoff
         }

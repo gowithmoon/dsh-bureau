@@ -197,6 +197,11 @@ export function createRooms(deps: Dependencies) {
       current: { title: current.title, status: current.status }, counts: summary.counts, total: summary.total, updatedAt: card.updatedAt,
     } : null }
   }
+  function listRooms(options: { includeArchived?: boolean; archivedOnly?: boolean }) {
+    return records().filter(room => options.archivedOnly ? room.archived : options.includeArchived || !room.archived)
+      .map(listItem)
+      .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt) || a.id.localeCompare(b.id))
+  }
   function details(room: Room, includeParticipantColor = false): RoomDetails {
     const people = new Map(employees.entries())
     const groups = new Map(departments.entries())
@@ -302,9 +307,12 @@ export function createRooms(deps: Dependencies) {
     return employee?.id === employeeId && !employee.disabled && room.participantIds.includes(employeeId)
   }
   const canDispatch = (roomId: string, employeeId?: string) => membership(async () => dispatchAllowed(roomId, employeeId))
+  function cancelWake(roomId: string, target: string) {
+    if (deps.messages.wakes.cancel(roomId, target)) deps.onChange?.(roomId)
+  }
   const prepareWake = <T>(roomId: string, target: string, handoff: () => T) => membership(async () => {
     if (!dispatchAllowed(roomId, target === "coordinator" ? undefined : target)) {
-      deps.messages.wakes.cancel(roomId, target)
+      cancelWake(roomId, target)
       return
     }
     return handoff()
@@ -400,7 +408,7 @@ export function createRooms(deps: Dependencies) {
       const batch = deps.messages.wakes.next(roomId, target)
       if (!batch) return
       const room = table.get(roomId)
-      if (!room) { deps.messages.wakes.cancel(roomId, target); return }
+      if (!room) { cancelWake(roomId, target); return }
       await deliver({ room, target, reason: batch.reason,
         author: { senderKind: batch.senderKind, senderName: batch.senderName ?? undefined } })
     },
@@ -429,6 +437,7 @@ export function createRooms(deps: Dependencies) {
     taskSessionFor: (roomId: string, employeeId: string) => membership(() =>
       verifiedTask(taskRecords().find(row => row.roomId === roomId && row.employeeId === employeeId))),
     canDispatch,
+    cancelWake,
     // Keep the synchronous native handoff inside the archive state check.
     dispatchWake: prepareWake<"deferred" | "sent" | WakeWarning>,
     pruneTaskSessions: () => membership(async () => {
@@ -536,11 +545,25 @@ export function createRooms(deps: Dependencies) {
       deps.onChange?.(room.id)
       return next
     }),
-    list: (options: { includeArchived?: boolean; archivedOnly?: boolean } = {}) => run(async () => records()
-      .filter(room => options.archivedOnly ? room.archived : options.includeArchived || !room.archived)
-      .map(listItem)
-      .sort((a, b) => (b.lastMessageAt ?? b.createdAt) - (a.lastMessageAt ?? a.createdAt) || a.id.localeCompare(b.id))),
+    list: (options: { includeArchived?: boolean; archivedOnly?: boolean } = {}) => run(async () => listRooms(options)),
+    listWithPendingApproval: (options: { includeArchived?: boolean } = {}) => membership(async () => {
+      const list = listRooms(options)
+      if (!list.length || !deps.taskStatus) return list.map(room => ({ ...room, hasPendingApproval: false }))
+      const memberships = new Map(list.map(room => [room.id, new Set(room.participantIds)]))
+      const approvals = new Set<string>()
+      await Promise.all(taskRecords().map(async ({ roomId, employeeId, sessionId }) => {
+        if (!memberships.get(roomId)?.has(employeeId) || employees.get(employeeId)?.id !== employeeId || await otherRole(sessionId)) return
+        // Approval depends only on the live turn, not on delivery or diagnostic history.
+        const status = await deps.taskStatus?.(sessionId, false)
+        if (status?.running && status.pendingApproval) approvals.add(roomId)
+      }))
+      return list.map(room => ({ ...room, hasPendingApproval: approvals.has(room.id) }))
+    }),
     details: (roomId: unknown): Promise<RoomDetails> => membership(async () => details(find(roomId), true)),
+    detailsWithMemberStatus: (roomId: unknown) => membership(async () => {
+      const room = find(roomId)
+      return { detail: details(room, true), status: await projectMemberStatus(room, undefined, false) }
+    }),
     sessionProgress: (sessionId: string): Promise<SessionProgress> => membership(async () => {
       if (await deps.isCoordinator(sessionId)) {
         const own = records().filter(room => room.ownerSessionId === sessionId && !room.archived).map(room => {

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http"
-import type { RoomMemberSummary, WebRoomDetails, WebRoomListItem } from "../shared/rooms.js"
+import type { RoomMemberSummary, WebRoomDetails } from "../shared/rooms.js"
 import type { createBureau } from "./bureau.js"
 import { RoomError } from "./rooms.js"
 import { BodyTooLarge, readJson } from "./request-json.js"
@@ -23,15 +23,8 @@ export function roomsHandler(bureau: ReturnType<typeof createBureau>) {
           }
           return send(200, await rooms.readMessages(id, { beforeSeq: number("beforeSeq"), afterSeq: number("afterSeq"), limit: number("limit") }))
         }
-        if (id === null) {
-          const list = await rooms.list({ includeArchived: query.get("includeArchived") === "true" })
-          const items: WebRoomListItem[] = await Promise.all(list.map(async room => ({ ...room,
-            hasPendingApproval: (await rooms.readMemberStatus(room.id, undefined, false)).members.some(member => member.state === "awaiting_approval"),
-          })))
-          return send(200, items)
-        }
-        const detail = await rooms.details(id)
-        const { members } = await rooms.readMemberStatus(id, undefined, false)
+        if (id === null) return send(200, await rooms.listWithPendingApproval({ includeArchived: query.get("includeArchived") === "true" }))
+        const { detail, status: { members } } = await rooms.detailsWithMemberStatus(id)
         const memberStatus = members.map(({ employeeId, sessionId, disabled, state, queuedWakes, turn, pendingApproval }): RoomMemberSummary => ({
           employeeId, sessionId, disabled, state, queuedWakes, startedAt: turn?.startedAt, pendingApprovalToolName: pendingApproval?.toolName,
           pendingApprovalAskedAt: pendingApproval?.askedAt,
