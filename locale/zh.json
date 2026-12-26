@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bureau",
-    "description": "从 DSH 左侧栏打开 Bureau。在「对话」中点击「新建对话」，选择已登记的工作区。通过这条对话创建协作空间，向 AI 队友分派工作。在协作空间查看纯文本消息和工作报告，并在这里或原生聊天右栏查看工作进展。可以管理队友和团队模板，从队友条目打开一对一会话，或在「设置」修改叫法。协作空间可归档与恢复，但不可删除或更换工作区。会话沿用 DSH 默认预设和已配置的模型；唤醒可能启动额外的模型回合。技能名单仅供参考，MCP 调用仅限分配的服务器，AI 队友不能使用提问卡片。Bureau 本身不外联。协作空间的消息存于 $DSH_HOME/data/bureau/messages.db；名录、协作空间、工作进展、设置和会话绑定由 DSH 的 bureau 存储域管理（默认 JSON 后端位于 $DSH_HOME/storages/bureau/）。原生聊天历史仍由 DSH 保存。停用后 Bureau 界面消失并停止唤醒，已保存的数据不会删除。"
+    "description": "从 DSH 左侧栏打开 Bureau。在「对话」中，先在「新建对话」旁选择已登记的工作区。Bureau 会在当前浏览器记住该选择。通过这条对话创建协作空间，向 AI 队友分派工作。在协作空间查看纯文本消息和工作报告，并在这里或原生聊天右栏查看工作进展。可以管理队友和团队模板，从队友条目打开一对一会话，或在「设置」修改叫法。协作空间可归档与恢复，但不可删除或更换工作区。会话沿用 DSH 默认预设和已配置的模型；唤醒可能启动额外的模型回合。技能名单仅供参考，MCP 调用仅限分配的服务器，AI 队友不能使用提问卡片。Bureau 本身不外联。协作空间的消息存于 $DSH_HOME/data/bureau/messages.db；名录、协作空间、工作进展、设置和会话绑定由 DSH 的 bureau 存储域管理（默认 JSON 后端位于 $DSH_HOME/storages/bureau/）。原生聊天历史仍由 DSH 保存。停用后 Bureau 界面消失并停止唤醒，已保存的数据不会删除。"
   },
   "panel": {
     "title": "Bureau",
@@ -13,14 +13,14 @@
     "pageReadFailed": "无法加载 Bureau。",
     "retry": "重试",
     "newConversation": "新建对话",
-    "conversationCreateOpen": "创建并打开",
     "conversationRoomsFailed": "无法加载这些对话下的{room}。",
     "chooseWorkspace": "选择工作区",
+    "reselectWorkspace": "重新选择工作区",
     "noWorkspaces": "请先在 DSH 中添加工作区。",
     "noConversations": "还没有对话。",
     "conversationWith": "与{name}对话",
     "failed": "Bureau 未能完成请求。",
-    "invalidWorkspace": "此目录已不在 DSH 的工作区列表中。",
+    "invalidWorkspace": "此目录已不在 DSH 的工作区列表中，请重新选择。",
     "openFailed": "DSH 无法打开此对话。",
     "sessionNotFound": "此对话已不存在。",
     "nameInvalid": "请输入不超过 {limit} 个字符的非空叫法，不得包含控制字符。",

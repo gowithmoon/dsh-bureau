@@ -66,6 +66,14 @@ function baseLanguage(locale: LocaleSnapshot): "zh" | "en" {
 
 interface RoomDestination { revision: number; roomId?: string }
 
+const conversationWorkspaceKey = "bureau:conversation-workspace"
+function readConversationWorkspace(): string {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(conversationWorkspaceKey) ?? "null")
+    return typeof value === "string" ? value : ""
+  } catch { return "" }
+}
+
 function Page({ ctx, t, target, reportLabels, openRoom }: {
   ctx: ClientContext; t: Translate; target: RoomDestination; reportLabels(value: Partial<Labels>): void; openRoom(id: string): void
 }) {
@@ -76,7 +84,16 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
   const [threads] = React.useState(() => new Map<string, RoomThreadMemory>())
   const [includeArchived, showArchived] = React.useState(false)
   const [showThread, showMobileThread] = React.useState(!!target.roomId)
-  const [workspacePath, setWorkspacePath] = React.useState("")
+  const [workspacePath, rememberWorkspace] = React.useState(readConversationWorkspace)
+  const [workspaceNeedsSelection, setWorkspaceNeedsSelection] = React.useState(false)
+  const setWorkspacePath = React.useCallback((path: string) => {
+    rememberWorkspace(path)
+    setWorkspaceNeedsSelection(!path)
+    try {
+      if (path) localStorage.setItem(conversationWorkspaceKey, JSON.stringify(path))
+      else localStorage.removeItem(conversationWorkspaceKey)
+    } catch { /* The current page can still use the selection. */ }
+  }, [])
   const [labelEdits, setLabelEdits] = React.useState<Partial<Labels>>({})
   const [personaDraft, setPersonaDraft] = React.useState<string>()
   const lastDestination = React.useRef(target.revision)
@@ -90,6 +107,9 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
     showMobileThread(!!target.roomId)
   }, [target])
   const [snapshot, setSnapshot] = React.useState<CoordinatorSnapshot>()
+  React.useEffect(() => {
+    if (snapshot && workspacePath && !snapshot.workspaces.some(item => item.path === workspacePath)) setWorkspacePath("")
+  }, [snapshot, workspacePath, setWorkspacePath])
   const lastSavedLabels = React.useRef<Partial<Labels> | undefined>(undefined)
   const lastSavedPersona = React.useRef<CoordinatorPersona | undefined>(undefined)
   const [readError, setReadError] = React.useState<"unavailable" | "pageReadFailed">()
@@ -151,7 +171,7 @@ function Page({ ctx, t, target, reportLabels, openRoom }: {
           consumeDestination: consumeRoomDestination, roomId, selectRoom, includeArchived, showArchived, showThread, showMobileThread,
           open: openNativeSession })
         : section === "conversation" ? h(ConversationPanel, { snapshot, t, labels, language, refresh, path: workspacePath,
-          setPath: setWorkspacePath, open: openNativeSession, openRoom })
+          setPath: setWorkspacePath, workspaceNeedsSelection, open: openNativeSession, openRoom })
         : h("div", null, section === "employee"
           ? h<NonNullable<Parameters<typeof EmployeePanel>[0]>>(EmployeePanel, { labels, lang: base, openNativeSession })
           : h<NonNullable<Parameters<typeof DepartmentPanel>[0]>>(DepartmentPanel, { labels, lang: base })))))

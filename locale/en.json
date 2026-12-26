@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bureau",
-    "description": "Open Bureau in the DSH sidebar. In Conversations, choose New conversation and select a registered workspace. Use that conversation to create a shared space and delegate work to AI teammates. Read plain-text messages and reports in the shared space and track progress there or in the native chat’s right sidebar. Manage teammates and team templates, open a one-to-one conversation from a teammate’s entry, or change display labels in Settings. Shared spaces can be archived and restored, but not deleted or moved to another workspace. Sessions use your default DSH preset and configured model; wakes can start extra model turns. Skill lists are recommendations, MCP calls are limited to assigned servers, and AI teammates cannot use question cards. Bureau makes no outbound requests of its own. Messages from shared spaces are stored in $DSH_HOME/data/bureau/messages.db. Directory records, shared spaces, progress, settings, and session links use the bureau storage domain ($DSH_HOME/storages/bureau/ with DSH’s default JSON backend). Native chat history stays in DSH. Disabling Bureau removes its UI and stops its wakes without deleting saved data."
+    "description": "Open Bureau in the DSH sidebar. In Conversations, select a registered workspace next to New conversation. Bureau remembers the selection in this browser. Use that conversation to create a shared space and delegate work to AI teammates. Read plain-text messages and reports in the shared space and track progress there or in the native chat’s right sidebar. Manage teammates and team templates, open a one-to-one conversation from a teammate’s entry, or change display labels in Settings. Shared spaces can be archived and restored, but not deleted or moved to another workspace. Sessions use your default DSH preset and configured model; wakes can start extra model turns. Skill lists are recommendations, MCP calls are limited to assigned servers, and AI teammates cannot use question cards. Bureau makes no outbound requests of its own. Messages from shared spaces are stored in $DSH_HOME/data/bureau/messages.db. Directory records, shared spaces, progress, settings, and session links use the bureau storage domain ($DSH_HOME/storages/bureau/ with DSH’s default JSON backend). Native chat history stays in DSH. Disabling Bureau removes its UI and stops its wakes without deleting saved data."
   },
   "panel": {
     "title": "Bureau",
@@ -13,14 +13,14 @@
     "pageReadFailed": "Could not load Bureau.",
     "retry": "Retry",
     "newConversation": "New conversation",
-    "conversationCreateOpen": "Create and open",
     "conversationRoomsFailed": "Could not load the {room} list for these conversations.",
     "chooseWorkspace": "Choose a workspace",
+    "reselectWorkspace": "Choose a workspace again",
     "noWorkspaces": "Add a workspace in DSH first.",
     "noConversations": "No conversations yet.",
     "conversationWith": "Conversations with {name}",
     "failed": "Bureau could not complete the request.",
-    "invalidWorkspace": "This directory is no longer registered in DSH.",
+    "invalidWorkspace": "This directory is no longer registered in DSH. Choose another workspace.",
     "openFailed": "DSH could not open this conversation.",
     "sessionNotFound": "This conversation no longer exists.",
     "nameInvalid": "Enter a non-empty label of at most {limit} characters, without control characters.",
