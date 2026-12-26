@@ -2487,3 +2487,34 @@ it("rejects cross-room reads and writes from task sessions and non-owning coordi
   const read = await otherOwner.tools.get("bureau_read_room")!.execute({ roomId }, { agent: otherOwner.agent })
   expect(JSON.parse(read)).toMatchObject({ messages: [] })
 })
+
+it("tells the coordinator which create_room field to correct and which workspaces it may choose", async () => {
+  const { bureau, owner } = await fixture()
+  cleanup.push(installRoomTools(owner.agent, bureau))
+  const run = async (name: string, args: unknown) => JSON.parse(await owner.tools.get(name)!.execute(args, { agent: owner.agent }))
+  const create = (args: unknown) => run("bureau_create_room", args)
+
+  // Argument shapes an AI caller actually tried when it could not see the schema.
+  for (const args of [
+    { name: "Room", workspace: "/one" }, { name: "Room", workspace: { path: "/one" } }, { name: "Room", path: "/one" },
+    { name: "Room", cwd: "/one" }, { name: "Room", workspaceId: "/one" }, { name: "x" }, {},
+  ]) {
+    const error = await create(args)
+    expect(error).toMatchObject({ code: "invalid_input", field: "title" })
+    expect(error.message).toContain("title, workspacePath")
+  }
+  const misnamed = await create({ title: "Room", workspace: "/one" })
+  expect(misnamed).toMatchObject({ code: "invalid_input", field: "workspacePath" })
+  expect(misnamed.message).toMatch(/Unknown fields: workspace\./)
+  expect(await create({ title: "Room", workspacePath: "/one", name: "Room" })).toMatchObject({ code: "invalid_input", field: "name" })
+  expect(await create({ title: "Room", workspacePath: 1 })).toMatchObject({ code: "invalid_input", field: "workspacePath" })
+
+  expect(await create({ title: "Room", workspacePath: "/elsewhere" })).toMatchObject({
+    code: "invalid_workspace", field: "workspacePath", value: "/elsewhere", options: ["/one", "/two"],
+  })
+  expect(await create({ title: "Room", workspacePath: "/one" })).toMatchObject({ roomId: expect.any(String), workspacePath: "/one" })
+
+  const flat = await run("bureau_set_employees", { name: "Flat" })
+  expect(flat).toMatchObject({ code: "invalid_input", field: "employees" })
+  expect(flat.message).toMatch(/Unknown fields: name\./)
+})

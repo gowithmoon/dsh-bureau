@@ -15,7 +15,7 @@ import type { MemberStatus, RoomMemberStatus } from "../shared/member-status.js"
 
 const messages = {
   unknown_caller: "This operation requires a Bureau coordinator conversation.",
-  invalid_workspace: "Choose a workspace registered in DSH.",
+  invalid_workspace: "Choose a workspace registered in DSH: pass one of options as workspacePath, exactly as listed.",
   invalid_input: "Check the room operation parameters.",
   message_too_long: `Room messages cannot exceed ${maxMessageChars} characters.`,
   unknown_room: "This room does not exist.",
@@ -26,7 +26,8 @@ const messages = {
   room_archived: "Archived rooms cannot be changed.",
 } as const
 export class RoomError extends Error {
-  constructor(readonly code: keyof typeof messages) { super(messages[code]) }
+  constructor(readonly code: keyof typeof messages,
+    readonly detail?: { field: string; value: unknown; options?: readonly string[] }) { super(messages[code]) }
 }
 
 function isId(value: unknown): value is string { return typeof value === "string" && !!value.trim() }
@@ -658,8 +659,10 @@ export function createRooms(deps: Dependencies) {
     workspaces: deps.workspaces,
     create: (sessionId: unknown, input: { title?: unknown; workspacePath?: unknown; participantIds?: unknown }) => membership(async () => {
       const ownerSessionId = await requireCoordinator(sessionId)
-      const workspace = (await deps.workspaces()).find(item => item.path === input.workspacePath)
-      if (!workspace) throw new RoomError("invalid_workspace")
+      const workspaces = await deps.workspaces()
+      const workspace = workspaces.find(item => item.path === input.workspacePath)
+      if (!workspace) throw new RoomError("invalid_workspace",
+        { field: "workspacePath", value: input.workspacePath, options: workspaces.map(item => item.path) })
       const participantIds = ids(input.participantIds, true)
       eligible(participantIds)
       const now = Date.now()
