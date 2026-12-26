@@ -5,23 +5,50 @@ import { StorageError } from "./storage.js"
 
 type Bureau = ReturnType<typeof createBureau>
 interface Agent { id: string; ctx: { tools: { register(options: object): () => void } } }
+type Property = { type?: string; enum?: readonly unknown[]; [keyword: string]: unknown }
+type Shape = { properties: Record<string, Property>; required: string[] }
 const string = { type: "string", minLength: 1 }
 const boolean = { type: "boolean" }
 const strings = { type: "array", items: string }
-const shape = (properties: object, required: string[] = []) => ({ type: "object", additionalProperties: false, properties, required })
+const shape = (properties: Record<string, Property>, required: string[] = []) => ({ type: "object", additionalProperties: false, properties, required })
+
+class ArgumentError extends Error { constructor(readonly field: string, message: string) { super(message) } }
+const fits = ({ type, enum: values }: Property, value: unknown) => (values === undefined || values.includes(value)) &&
+  (type === undefined || (type === "array" ? Array.isArray(value) : type === "integer" ? Number.isSafeInteger(value)
+    : type === "object" ? !!value && typeof value === "object" && !Array.isArray(value) : typeof value === type))
+// Do not rely on the host to enforce the schema. Name the top-level field to correct so a misnamed key
+// does not read as an absent value; nested fields stay with the domain validators.
+function checkArguments(args: Record<string, unknown>, { properties, required }: Shape) {
+  const names = Object.keys(properties)
+  const missing = required.filter(key => args[key] === undefined)
+  const unknown = Object.keys(args).filter(key => !names.includes(key))
+  const mistyped = names.filter(key => args[key] !== undefined && !fits(properties[key]!, args[key]))
+  const field = missing[0] ?? unknown[0] ?? mistyped[0]
+  if (field === undefined) return
+  const expected = (key: string) => properties[key]!.type ?? `one of ${(properties[key]!.enum ?? []).join(", ")}`
+  throw new ArgumentError(field, [
+    missing.length ? `Missing required fields: ${missing.join(", ")}.` : "",
+    unknown.length ? `Unknown fields: ${unknown.join(", ")}.` : "",
+    mistyped.length ? `Wrong type: ${mistyped.map(key => `${key} must be ${expected(key)}`).join("; ")}.` : "",
+    `Expected arguments: { ${names.map(key => required.includes(key) ? key : `${key}?`).join(", ")} }.`,
+  ].filter(Boolean).join(" "))
+}
 
 export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinator" | "employee" = "coordinator") {
   const disposers: (() => void)[] = []
   const dispose = () => { for (const undo of disposers.splice(0).reverse()) undo() }
-  function register(name: string, description: string, parameters: object,
+  function register(name: string, description: string, parameters: Shape,
     run: (args: Record<string, unknown>, sessionId: string) => Promise<unknown>) {
     disposers.push(agent.ctx.tools.register({ name, description, parameters, host: "independent",
       output: { schema: { type: "string" }, render: (_args: unknown, text: string) => [{ type: "text", text }] },
       async execute(raw: unknown, exec?: { agent?: Agent }) {
         try {
           if (exec?.agent !== agent) throw new RoomError("unknown_caller")
-          return JSON.stringify(await run(object(raw), exec.agent.id))
+          const args = object(raw)
+          checkArguments(args, parameters)
+          return JSON.stringify(await run(args, exec.agent.id))
         } catch (error) {
+          if (error instanceof ArgumentError) return JSON.stringify({ code: "invalid_input", field: error.field, message: error.message })
           if (error instanceof DirectoryError) {
             const { code, field, value } = error
             return JSON.stringify({ code, field, value, message: field === undefined
@@ -30,7 +57,7 @@ export function installRoomTools(agent: Agent, bureau: Bureau, role: "coordinato
           }
           if (error instanceof RoomError || error instanceof StorageError) {
             const code = error instanceof RoomError && error.code === "message_too_long" ? "invalid_input" : error.code
-            return JSON.stringify({ code, message: error.message })
+            return JSON.stringify({ code, message: error.message, ...(error instanceof RoomError && error.detail) })
           }
           console.error("Bureau tool operation failed", error)
           return JSON.stringify({ code: "operation_failed", message: "Bureau could not complete the operation." })
